@@ -806,28 +806,20 @@
     <div class="card complete-card">
 
       <h2>
-        Round complete ⛳
+        Group complete ⛳
       </h2>
 
       <p>
-        All 18 holes have been recorded
-        for your group.
+        Your group’s 18 holes are confirmed and locked.
       </p>
 
 <div id="groupFinishResults"
      style="text-align:left;margin:18px 0">
 </div>
 
-<button
-  class="secondary-button"
-  onclick="editFinishedGroup()"
->
-  Edit Scores
-</button>
-
       <button
         class="primary-button"
-        onclick="openLeaderboard()"
+        onclick="openLeaderboard(false,currentEvent?.event_id)"
       >
         View Leaderboard
       </button>
@@ -1055,8 +1047,7 @@
       </div>
 
       <p class="small-label">
-        Tick the players and enter today's
-WHS Handicap Index. Use + for plus handicaps.
+        Choose today’s players. Handicap indexes carry forward from their last played round; scorers confirm or update them before play. Use + for plus handicaps.
       </p>
 
       <div id="adminPlayers"></div>
@@ -1180,8 +1171,7 @@ WHS Handicap Index. Use + for plus handicaps.
   </div>
 
   <p class="small-label">
-    Administrator corrections can be made
-    during play or after the round finishes.
+    Administrator corrections can be made before clubhouse reveal.
     Every change is recorded in the audit history.
   </p>
 
@@ -1722,11 +1712,14 @@ function renderGroupList() {
       `;
 
 
-      button.onclick =
-        () =>
-          selectGroup(
-            groupNo
-          );
+      const finished = Boolean(currentEvent?.locked || members.some(p=>p.group_finished));
+      button.disabled = finished;
+      if(finished) {
+        const status = document.createElement('span');
+        status.textContent = 'Finished · scores locked';
+        status.className = 'group-finished-label';
+        button.append(status);
+      } else button.onclick = () => selectGroup(groupNo);
 
 
       container
@@ -3199,6 +3192,8 @@ async function adminLogin() {
 
 
     adminPinValue = 'authenticated';
+    adminEventId = '';
+    ['adminCompetitionsCard','adminPinCorrectionCard'].forEach(id=>document.getElementById(id).classList.add('hidden'));
 
 
     document
@@ -3247,7 +3242,7 @@ async function adminLogin() {
 
       currentEvent = eventData.event || null;
 
-      await loadAdminPinCorrection();
+      await window.refreshAdminIssues();
 
     } catch (loadError) {
       showMessage(
@@ -3409,10 +3404,7 @@ async function createRound() {
 
 async function loadAdminPlayers() {
 
-  const data =
-    await apiGet(
-      'players'
-    );
+  const data = await apiPost({action:'adminSetupPlayers',eventId:adminEventId});
 
 
   allPlayers =
@@ -3453,7 +3445,7 @@ function renderPlayerSetup() {
         player.handicap_index ===
           '' ||
         player.handicap_index ===
-          undefined
+          undefined || player.handicap_index === null
           ? ''
           : displayHandicap(player.handicap_index, 1);
 
@@ -5627,11 +5619,7 @@ async function renderFinishedGroupResults(rows) {
 }
 
 
-function editFinishedGroup() {
-  holeIndex = 17;
-  renderScoring();
-  showScreen('scoreScreen');
-}
+
 </script>
   
 
@@ -5641,14 +5629,12 @@ function editFinishedGroup() {
 let adminPinCorrectionData = null;
 let adminPinCorrectionEventId = '';
 
-async function loadAdminPinCorrection() {
+async function loadAdminPinCorrection(selectedEventId = currentEvent?.event_id) {
   const card = document.getElementById(
     'adminPinCorrectionCard'
   );
 
-  const eventId = currentEvent
-    ? String(currentEvent.event_id)
-    : '';
+  const eventId = String(selectedEventId || '');
 
   card.classList.add('hidden');
 
@@ -5789,7 +5775,7 @@ async function saveAdminPinCorrection() {
       reason
     });
 
-    await loadAdminPinCorrection();
+    await loadAdminPinCorrection(adminPinCorrectionEventId);
 
     showMessage(
       'adminPinCorrectionMessage',

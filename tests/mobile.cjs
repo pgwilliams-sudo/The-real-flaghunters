@@ -86,7 +86,7 @@ async function scenario(browser,name,viewport){
   await page.getByRole('button',{name:'Save this hole',exact:true}).tap();await page.locator('#v2ScoreStatus').filter({hasText:'All scores synced.'}).waitFor();
   assert.equal(h.ctx.getScores('v2-event').find(s=>s.player_id==='p1').revision,2);
   await page.locator('#score-p1').getByRole('button',{name:'Revision history'}).tap();await page.locator('#v2Dialog').getByText('Corrected pickup entry',{exact:true}).waitFor();assert.ok((await page.locator('#v2Dialog').innerText()).includes('scorer'));await page.locator('#v2Close').click();
-  // Simulate other holes already accepted, then finish and edit using the real interface.
+  // Simulate other holes already accepted, then finish using the real interface.
   for(let hole=2;hole<=17;hole++)assert.equal(h.save({hole,scores:[1,2,3,4].map(i=>({playerId:'p'+i,status:'pickup',gross:null,expectedRevision:0}))}).ok,true);
   // The fixture wrote those holes outside this tab; refresh the accepted local snapshot.
   await page.locator('#v2ScoreRecovery summary').tap();
@@ -95,19 +95,20 @@ async function scenario(browser,name,viewport){
   for(const button of await page.locator('.v2-pickup').all())await button.tap();
   await page.getByRole('button',{name:'Save this hole',exact:true}).tap();
   await page.locator('#v2ScoreStatus').filter({hasText:'All scores synced.'}).waitFor();
+  h.ctx.saveCompetitionRecord('v2-event',{row:null,enabled:true,holes:[3],pins:{3:'p1'},pairs:[['p1','p2'],['p3','p4'],['p5','p6'],['p7','p8']],blindEnabled:true,team234Enabled:true});
+  assert.equal(h.post({action:'updatePinLeader',credential:h.admin,eventId:'v2-event',groupNo:1,hole:3,pinAction:'keep',expectedLeader:'p1'}).ok,true);
   await page.getByRole('button',{name:'Finish Group',exact:true}).tap();await page.locator('#completeScreen.active').waitFor();
   assert.equal(h.ctx.getGroupStatus('v2-event').length,1);
-  await page.getByRole('button',{name:'Edit Scores',exact:true}).tap();await page.locator('#scoreScreen.active').waitFor();
-  await page.locator('#score-p1 .quick-score').first().tap();await page.getByRole('textbox',{name:'Correction reason for Player 1',exact:true}).fill('Correction after Finish Group');
-  await page.getByRole('button',{name:'Save this hole',exact:true}).tap();await page.locator('#v2ScoreStatus').filter({hasText:'All scores synced.'}).waitFor();
-  assert.equal(h.ctx.getScores('v2-event').find(s=>s.player_id==='p1'&&s.hole===18).revision,2);
+  assert.equal(await page.getByRole('button',{name:'Edit Scores',exact:true}).count(),0);
+  await page.evaluate(()=>showScreen('homeScreen'));await page.getByRole('button',{name:/^Play/}).click();
+  assert.equal(await page.locator('.group-button').first().isDisabled(),true);
+  assert.equal(await page.locator('.group-button').nth(1).isEnabled(),true);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),false,'horizontal overflow');
   await page.evaluate(()=>showScreen('homeScreen'));await page.getByRole('button',{name:/^Admin$/}).click();
   await page.locator('#adminPin').fill(h.properties.V2_ADMIN_SECRET);await page.getByRole('button',{name:'Login',exact:true}).click();await page.locator('#adminScreen.active').waitFor();
   await page.locator('#v2IssueGroup').fill('2');await page.locator('#v2Issue').tap();await page.waitForFunction(()=>/^[0-9]{2}$/.test(document.getElementById('v2Issued').textContent));
   assert.equal(h.post({action:'openGroup',pin:await page.locator('#v2Issued').innerText(),eventId:'v2-event',groupNo:2}).ok,true);
   // Read existing competition renderers using synthetic saved configuration and varied scores.
-  h.ctx.saveCompetitionRecord('v2-event',{row:null,enabled:true,holes:[3],pins:{3:'p1'},pairs:[['p1','p2'],['p3','p4'],['p5','p6'],['p7','p8']],blindEnabled:true,team234Enabled:true});
   await page.evaluate(()=>showScreen('homeScreen'));await page.getByRole('button',{name:/^Results/}).click();await page.getByRole('button',{name:'Competition results',exact:true}).click();
   await page.locator('#competitionContent').getByText('Nearest the Pin',{exact:false}).first().waitFor();
   assert.ok((await page.locator('#competitionContent').innerText()).includes('Blind Pairs'));assert.ok((await page.locator('#competitionContent').innerText()).includes('2/3/4 Team Game'));
@@ -121,12 +122,9 @@ async function scenario(browser,name,viewport){
   await page.locator('#v2Code').waitFor();
   await page.locator('#v2Close').click();
   const rotated=h.post({action:'issueGroupCredential',credential:h.admin,eventId:'v2-event',groupNo:1});
-  assert.equal(rotated.ok,true);
-  // Revocation invalidates the cached session and prompts for the new PIN.
-  await page.locator('.group-button').first().click();
-  await page.locator('#v2Code').fill(rotated.pin);
-  await page.getByRole('button',{name:'Open group',exact:true}).click();
-  await page.locator('#scoreScreen.active').waitFor();
+  // Finished group cannot issue another PIN or resume.
+  assert.equal(rotated.ok,false);
+  assert.equal(await page.locator('.group-button').first().isDisabled(),true);
   // Public leaderboard uses partial splits and keeps long names on one line.
   h.sheets.get('Players').rows[1][1]='A Very Long Test Player Name For Narrow Screens';
   await page.evaluate(()=>showScreen('homeScreen'));
@@ -162,7 +160,7 @@ async function scenario(browser,name,viewport){
     if(missing.length)assert.equal(h.save({credential:h.admin,hole,scores:missing.map(i=>({playerId:'p'+i,status:'scored',gross:4,expectedRevision:0}))}).ok,true);
   }
   for(const groupNo of [1,2]) {
-    assert.equal(h.post({action:'updatePinLeader',credential:h.admin,eventId:'v2-event',groupNo,hole:3,pinAction:'keep',expectedLeader:'p1'}).ok,true);
+    if(groupNo===2)assert.equal(h.post({action:'updatePinLeader',credential:h.admin,eventId:'v2-event',groupNo,hole:3,pinAction:'keep',expectedLeader:'p1'}).ok,true);
     assert.equal(h.post({action:'completeGroup',credential:h.admin,eventId:'v2-event',groupNo}).ok,true);
   }
   await page.evaluate(()=>openLeaderboard(false,'v2-event'));
@@ -199,7 +197,19 @@ async function scenario(browser,name,viewport){
   }))));
   await checkTableGeometry(page,12);
   assert.deepEqual(await page.locator('.v2-leaderboard tbody tr').first().locator('td').allTextContents(),['123*','123*','63','60*']);
-  assert.deepEqual(errors,[]);console.log('PASS '+name+': credential rejection, touch BLOB, corrections/reason/history, Finish/edit, compact table and scorecard layout');
+  // With every group and round locked, Admin has no stale reveal or recovery controls.
+  await page.evaluate(()=>showScreen('homeScreen'));
+  await page.getByRole('button',{name:/^Admin$/}).click();
+  await page.locator('#adminPin').fill(h.properties.V2_ADMIN_SECRET);
+  await page.getByRole('button',{name:'Login',exact:true}).click();
+  await page.locator('#adminScreen.active').waitFor();
+  await page.waitForFunction(()=>document.getElementById('v21AdminIssues').hidden);
+  assert.deepEqual(await page.locator('#adminScreen button:visible:not(.back)').allTextContents().then(xs=>xs.map(x=>x.trim())),['Create New Round']);
+  await page.locator('#eventDate').fill('2026-12-19');
+  await page.getByRole('button',{name:'Create New Round',exact:true}).click();
+  await page.locator('#playersCard:not(.hidden)').waitFor();
+  assert.equal(await page.locator('input.player-handicap[data-player-id="p1"]').inputValue(),'1.0');
+  assert.deepEqual(errors,[]);console.log('PASS '+name+': credential rejection, touch BLOB, corrections/reason/history, Finish/lock, compact table and scorecard layout');
   await context.close();
 }
 (async()=>{

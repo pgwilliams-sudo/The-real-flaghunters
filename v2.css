@@ -118,3 +118,6 @@ dialog input, dialog textarea { width:100%; box-sizing:border-box; margin:10px 0
 .v21-bogey {border-color:#1763b4;color:#15549a;border-radius:0;background:#fff;}
 .v21-double {border-color:#171717;color:#171717;border-radius:0;background:#fff;}
 .v21-score-legend {font-size:12px;line-height:2.4;display:flex;align-items:center;gap:5px;flex-wrap:wrap;}
+
+#v21AdminIssues[hidden],#v21AdminIssues [hidden]{display:none!important;}
+.group-finished-label{display:block;margin-top:6px;font-weight:700;}

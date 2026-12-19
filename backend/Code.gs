@@ -456,7 +456,7 @@ function saveGroups(data) {
 
     validateGroups(groups);
 
-    if (getScores(eventId).length)
+    if (getScores(eventId).length || getGroupStatus(eventId).length)
       throw new Error(
         'Cannot change groups after scoring has started'
       );
@@ -531,6 +531,7 @@ function confirmGroupHandicaps(data) {
     v2Writable(eventId);
     v2RecheckActor(data._v2Actor);
     const groupNo = Number(data.groupNo);
+    v2RequireUnfinished(eventId,groupNo);
 
     if (
       !eventId ||
@@ -1767,6 +1768,7 @@ function updatePinLeader(data) {
     v2RecheckActor(data._v2Actor);
     const hole = Number(data.hole);
     const groupNo = Number(data.groupNo);
+    v2RequireUnfinished(eventId,groupNo);
     const playerId = String(data.playerId || '');
     const action = String(data.pinAction || '');
 

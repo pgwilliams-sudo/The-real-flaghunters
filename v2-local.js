@@ -84,6 +84,7 @@
           else if((accepted.revision||0)>(snapshot.acceptedScores[index].revision||0))snapshot.acceptedScores[index]=accepted;
         }
         if(previous?.meta?.locked||previous?.meta?.revealed_at)snapshot.meta={...snapshot.meta,locked:true,revealed_at:previous.meta.revealed_at};
+        if(previous?.meta?.group_finished||previous?.group.some(p=>p.group_finished))snapshot.meta={...snapshot.meta,group_finished:true};
         table.put(snapshot);done(snapshot);
       }catch(e){fail(e);}};
     });
@@ -96,6 +97,7 @@
   function validate(snapshot,request) {
     if(!snapshot)throw Error('Prepare this group online before saving local scores');
     if(snapshot.meta?.locked||snapshot.meta?.revealed_at)throw Error('Final results are permanently locked');
+    if(snapshot.meta?.group_finished||snapshot.group.some(p=>p.group_finished))throw Error('Group scores are permanently locked after Finish Group');
     if(snapshot.meta&&snapshot.group.some(p=>!p.snapshot_id))throw Error('Confirm handicaps online before saving scores');
     if(request.action!=='saveHoleScores'||request.eventId!==snapshot.identity.eventId||!Number.isInteger(request.hole)||request.hole<1||request.hole>18)throw Error('Invalid local score request');
     const ids=snapshot.group.map(p=>String(p.player_id));
@@ -268,10 +270,21 @@
       }catch(e){fail(e);}};
     });
   }
+  async function markGroupFinished(backend,eventId,groupNo) {
+    return transaction(['snapshots'],'readwrite',(tx,done,fail)=>{
+      const table=tx.objectStore('snapshots'),r=table.getAll();
+      r.onsuccess=()=>{try{
+        r.result.filter(s=>s.identity.backend===backend&&s.identity.eventId===eventId&&s.identity.groupNo===Number(groupNo)).forEach(s=>{
+          s.meta={...s.meta,group_finished:true};s.group=s.group.map(p=>({...p,group_finished:true}));table.put(s);
+        });done(true);
+      }catch(e){fail(e);}};
+    });
+  }
   async function prepared(backend,now=Date.now()) {
     const [sessions,snapshots]=await Promise.all([all('sessions'),all('snapshots')]);
     return snapshots.filter(s=>s.identity.backend===backend&&sessions.some(a=>a.backend===backend&&a.eventId===s.identity.eventId&&a.groupNo===s.identity.groupNo&&a.credentialId===s.identity.credentialId&&a.expires_at>now));
   }
-  root.V2Local={prepared,identity,key,sessionKey,putSession,getSession:(b,e,g)=>read('sessions',sessionKey(b,e,g)),removeSession,
+  root.V2Local={prepared,markGroupFinished,identity,key,sessionKey,putSession,getSession:(b,e,g)=>read('sessions',sessionKey(b,e,g)),removeSession,
     lease,getDraft:id=>read('drafts',id),prepare,updateCompetition,getSnapshot:value=>read('snapshots',key(value)),saveDraft,markSending,accept,problem,noteFailure,beginRecovery,finishRecovery,pending,recovery,forget};
 })(globalThis);
+

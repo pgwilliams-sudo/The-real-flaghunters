@@ -7,7 +7,7 @@
     if(!['pin-free','group-pin'].includes(result.scoring_access_mode))throw Error('This frontend requires the matching Stage 7 backend.');
     policy.mode=result.scoring_access_mode;policy.revision=String(result.scoring_access_revision||'1');
     const controls=document.getElementById('v2PinControls');
-    if(controls){controls.hidden=policy.mode!=='group-pin';controls.querySelectorAll('button,input').forEach(el=>el.disabled=controls.hidden);}
+    if(controls&&policy.mode!=='group-pin'){controls.hidden=true;controls.querySelectorAll('button,input').forEach(el=>el.disabled=true);}
     return result;
   }
   async function refreshPolicy(){return acceptPolicy(await rawGet('status'));}
@@ -17,6 +17,16 @@
   }
   const rawGet=apiGet,rawPost=apiPost,local=V2Local;
   const localState={identity:null,snapshot:null,competitions:null,saving:false,finishing:false};
+  const knownFinished=new Set();
+  const finishedKey=(eventId,groupNo)=>JSON.stringify([eventId,Number(groupNo)]);
+  const groupFinished=()=>!!(state.meta?.group_finished||localState.identity&&knownFinished.has(finishedKey(localState.identity.eventId,localState.identity.groupNo)));
+  async function rememberGroupFinished(eventId,groupNo){
+    knownFinished.add(finishedKey(eventId,groupNo));
+    if(localState.identity?.eventId===eventId&&localState.identity.groupNo===Number(groupNo))state.meta={...state.meta,group_finished:true};
+    if(currentEvent?.event_id===eventId)allGroups=allGroups.map(p=>Number(p.group_no)===Number(groupNo)?{...p,group_finished:true}:p);
+    try{await local.markGroupFinished(API_URL,eventId,groupNo);}catch(error){console.warn('Group finished on server; local finish cache could not be updated',error);}
+    await preparedGroups();
+  }
   const escape=escapeHtml;
   let localBootstrap=false;
   function id() { return crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join(''); }
@@ -54,7 +64,7 @@
           const result=await rawPost({action:'openGroup',pin,eventId,groupNo});
           await rememberSession(eventId,groupNo,result);
           resolve(result.token);d.close();
-        }catch(err){d.querySelector('#v2AccessError').textContent=friendly(err);}
+        }catch(err){d.querySelector('#v2AccessError').textContent=friendly(err);if(/Group scores are permanently locked/i.test(err.message)){await rememberGroupFinished(eventId,groupNo);if(document.getElementById('groupScreen').classList.contains('active'))renderGroupList();d.querySelector('form button').disabled=true;}}
       };
     });
   }
@@ -115,7 +125,8 @@
   }
   function recoveryDialog(message='') {
     return Promise.all([local.pending(),local.recovery()]).then(([pending,archive])=>{
-      const entries=(rows,old)=>rows.map(d=>`<article class="v2-recovery-entry"><strong>Group ${d.identity.groupNo} · hole ${d.request.hole}</strong><p>${escape(old?'Other round/backend · '+d.identity.eventId:'Current round')} · ${escape(({local:'Saved on this device',recovering:'Confirmed recovery queued',syncing:'Syncing','awaiting-server':'Acceptance unconfirmed','needs-review':'Needs review'})[d.status]||d.status)}</p><p>${escape(d.lastError||'Awaiting server acceptance')}</p><details><summary>Stored local scores</summary>${d.request.scores.map(s=>`<p>${escape(s.playerId)}: ${s.status==='pickup'?'BLOB':s.gross}${s.reason?' · '+escape(s.reason):''}</p>`).join('')}</details>${!old?`${d.failureKind==='credential'?`<button data-reauth-group="${d.identity.groupNo}">Reopen this group</button>`:''}<button data-review-operation="${escape(d.operationId)}">Review server and local scores</button>${d.recoveryIntent?`<button data-resume-operation="${escape(d.operationId)}">Resume confirmed recovery</button>`:''}`:'<p>Retained for export. Open its original round/backend to recover; this round’s Retry will not send it.</p>'}</article>`).join('');
+      const finishedDraft=d=>knownFinished.has(finishedKey(d.identity.eventId,d.identity.groupNo))||archive.snapshots.some(s=>s.identity.backend===d.identity.backend&&s.identity.eventId===d.identity.eventId&&s.identity.groupNo===d.identity.groupNo&&s.meta?.group_finished)||/Group scores are permanently locked/i.test(d.lastError||'');
+      const entries=(rows,old)=>rows.map(d=>`<article class="v2-recovery-entry"><strong>Group ${d.identity.groupNo} · hole ${d.request.hole}</strong><p>${escape(old?'Other round/backend · '+d.identity.eventId:'Current round')} · ${escape(({local:'Saved on this device',recovering:'Confirmed recovery queued',syncing:'Syncing','awaiting-server':'Acceptance unconfirmed','needs-review':'Needs review'})[d.status]||d.status)}</p><p>${escape(d.lastError||'Awaiting server acceptance')}</p><details><summary>Stored local scores</summary>${d.request.scores.map(s=>`<p>${escape(s.playerId)}: ${s.status==='pickup'?'BLOB':s.gross}${s.reason?' · '+escape(s.reason):''}</p>`).join('')}</details>${!old?`${!finishedDraft(d)&&d.failureKind==='credential'?`<button data-reauth-group="${d.identity.groupNo}">Reopen this group</button>`:''}<button data-review-operation="${escape(d.operationId)}">Review server and local scores</button>${!finishedDraft(d)&&d.recoveryIntent?`<button data-resume-operation="${escape(d.operationId)}">Resume confirmed recovery</button>`:''}`:'<p>Retained for export. Open its original round/backend to recover; this round’s Retry will not send it.</p>'}</article>`).join('');
       const d=modal('Local score recovery',`<p>${escape(message||'Saved requests stay on this device. Expired access and conflicts pause automatic retries. Review server values before changing a rejected request.')}</p><h3>Current round</h3>${entries(pending.filter(currentRound),false)||'<p>No pending requests for this round.</p>'}<h3>Other rounds and backends</h3>${entries(pending.filter(x=>!currentRound(x)),true)||'<p>No older pending requests.</p>'}<details><summary>Resolved decisions retained on this device (${archive.drafts.filter(x=>x.status==='resolved').length})</summary>${archive.drafts.filter(x=>x.status==='resolved').map(x=>`<article class="v2-recovery-entry"><strong>Group ${x.identity.groupNo} · hole ${x.request.hole}</strong><p>${escape(x.identity.eventId)} · ${escape(x.resolution.outcome)}</p><p>Original local request retained:</p>${x.request.scores.map(s=>`<p>${escape(s.playerId)}: ${s.status==='pickup'?'BLOB':s.gross}${s.reason?' · '+escape(s.reason):''}</p>`).join('')}</article>`).join('')}</details><p>Exports contain private scores and reasons, without bearer tokens, PINs or admin passwords.</p><button id="v2ExportLocal">Export recovery file</button>`);
       d.querySelector('#v2ExportLocal').onclick=()=>exportLocal().catch(error=>alert(friendly(error)));
       if(pending.length){
@@ -133,13 +144,13 @@
       const review=await recovery.review(operationId);
       if(review.done){await refreshProjection();return recoveryDialog('Server acceptance was reconciled. No duplicate score was submitted.');}
       if(review.externalResolution)throw Error('Recovery was completed in another session. Export this record for review; no new submission was made.');
-      const locked=review.meta?.locked||review.meta?.revealed_at;
+      const locked=review.meta?.locked||review.meta?.revealed_at||review.meta?.group_finished;
       const value=s=>!s?'Not scored':s.score_status==='pickup'||s.status==='pickup'?'BLOB':String(s.gross);
       const d=modal('Review score conflict',`<p>Group ${review.draft.identity.groupNo} · hole ${review.draft.request.hole}. Nothing is overwritten until you confirm.</p>${review.draft.request.scores.map(item=>{
         const accepted=review.serverScores.find(s=>String(s.player_id)===String(item.playerId));
         const name=localState.snapshot?.group.find(p=>String(p.player_id)===String(item.playerId))?.player_name||item.playerId;
         return `<article class="v2-recovery-entry"><strong>${escape(name)}</strong><p>Server accepted: <b>${escape(value(accepted))}</b> · revision ${accepted?.revision||0}</p><p>Your pending change: <b>${escape(value(item))}</b></p>${item.reason?`<p>Original reason: ${escape(item.reason)}</p>`:''}<label><input type="checkbox" class="v2-use-local" value="${escape(item.playerId)}" ${locked?'disabled':''}> Use my pending change</label></article>`;
-      }).join('')}${locked?'<p role="alert">Final results are permanently locked. This request remains available for export; no resubmission is allowed.</p>':'<label for="v2RecoveryReason">Additional correction reason (original reasons are retained)</label><textarea id="v2RecoveryReason" maxlength="500" rows="2"></textarea><button id="v2KeepServer">Keep server values</button><button id="v2ResubmitLocal">Resubmit selected changes</button><section id="v2RecoveryConfirm" hidden aria-labelledby="v2RecoveryConfirmTitle"><h3 id="v2RecoveryConfirmTitle">Confirm recovery decision</h3><p id="v2RecoveryConfirmText"></p><button id="v2RecoveryConfirmSubmit">Confirm decision</button><button id="v2RecoveryConfirmCancel">Back to review</button></section>'}<p id="v2RecoveryMessage" role="alert"></p>`);
+      }).join('')}${locked?'<p role="alert">Scores are permanently locked. This request remains available for export; no resubmission is allowed.</p>':'<label for="v2RecoveryReason">Additional correction reason (original reasons are retained)</label><textarea id="v2RecoveryReason" maxlength="500" rows="2"></textarea><button id="v2KeepServer">Keep server values</button><button id="v2ResubmitLocal">Resubmit selected changes</button><section id="v2RecoveryConfirm" hidden aria-labelledby="v2RecoveryConfirmTitle"><h3 id="v2RecoveryConfirmTitle">Confirm recovery decision</h3><p id="v2RecoveryConfirmText"></p><button id="v2RecoveryConfirmSubmit">Confirm decision</button><button id="v2RecoveryConfirmCancel">Back to review</button></section>'}<p id="v2RecoveryMessage" role="alert"></p>`);
       if(locked)return;
       let decision=null,submitting=false;
       const confirmation=d.querySelector('#v2RecoveryConfirm');
@@ -188,7 +199,7 @@
   async function finishGate() {
     const button=document.getElementById('nextButton'),last=holeIndex===17;
     if(!localState.identity)return;
-    const locked=state.meta?.locked||state.meta?.revealed_at||currentEvent?.locked;
+    const locked=state.meta?.locked||state.meta?.revealed_at||currentEvent?.locked||groupFinished();
     if(!last){button.disabled=!!locked||localState.saving;return;}
     button.textContent='Finish Group';button.disabled=true;
     const who=localState.identity,index=holeIndex;
@@ -197,13 +208,21 @@
     const accepted=localState.snapshot?.acceptedScores||[];
     const complete=selectedGroup.length>0&&selectedGroup.every(p=>Array.from({length:18},(_,i)=>i+1).every(h=>accepted.some(s=>String(s.player_id)===String(p.player_id)&&Number(s.hole)===h)));
     button.disabled=!!locked||localState.saving||localState.finishing||state.dirty||pending.length>0||!complete;
-    const hint=document.getElementById('v2FinishHint');if(hint)hint.textContent=locked?'Final results are permanently locked. Pending requests remain available for export.':pending.length?'Finish Group is unavailable until all local scores have server acceptance.':!complete||state.dirty?'Use Save this hole before finishing.':'';
+    const hint=document.getElementById('v2FinishHint');if(hint)hint.textContent=locked?'Scores are permanently locked. Pending requests remain available for export.':pending.length?'Finish Group is unavailable until all local scores have server acceptance.':!complete||state.dirty?'Use Save this hole before finishing.':'';
   }
   apiGet=async function(action,params) {
     if(!API_URL)throw Error('Scoring is unavailable. Check the app connection.');
     const result=action==='competitions'&&state.admin?{...await apiPost({action:'adminCompetitionData',eventId:params?.eventId}),admin_view:true}:
       action==='course'&&currentEvent?.event_id?await rawGet('roundCourse',{eventId:currentEvent.event_id}):await rawGet(action,params);
     if(action==='status')acceptPolicy(result);
+    if(action==='groups'&&params?.eventId&&result.groups){
+      const finished=[...new Set(result.groups.filter(p=>p.group_finished).map(p=>Number(p.group_no)))];
+      for(const number of finished){
+        const key=finishedKey(params.eventId,number);
+        if(!knownFinished.has(key)){knownFinished.add(key);try{await local.markGroupFinished(API_URL,params.eventId,number);}catch(_){}}
+      }
+      if(finished.length)void preparedGroups();
+    }
     if(action==='competitions'&&localState.identity?.eventId===(params?.eventId||currentEvent?.event_id)) {
       localState.competitions=result;
       if(localState.snapshot)await local.updateCompetition(localState.identity,result);
@@ -215,6 +234,7 @@
     if(data.action==='roundBootstrap'&&localState.identity&&(localBootstrap||!navigator.onLine))return projection(localState.identity);
     if(!navigator.onLine)throw Error('Offline. This action needs a server connection. Saved scores are retained.');
     if(data.action==='adminLogin') {
+      access.hidden=true;setup.groupVersion=null;setup.attempt=null;
       const result=await rawPost(data);state.admin=result.token;document.getElementById('adminPin').value='';await refreshPolicy();return result;
     }
     if(data.action==='completeGroup'&&(await local.pending({backend:API_URL,eventId:data.eventId})).length)throw Error('Finish Group waits for every local saved score to have server acceptance');
@@ -255,6 +275,7 @@
   selectGroup=async function(groupNo) {
     selectedGroupNumber=Number(groupNo);
     try {
+      if(currentEvent?.locked||knownFinished.has(finishedKey(currentEvent?.event_id,groupNo))||allGroups.some(p=>Number(p.group_no)===Number(groupNo)&&p.group_finished))throw Error('Group scores are permanently locked after Finish Group');
       if(navigator.onLine)await refreshPolicy();
       if(!state.admin) {
         const cached=await readGroupSession(Number(groupNo));let token=cached?.expires_at>Date.now()?cached.token:null;
@@ -272,8 +293,9 @@
       try{localState.competitions=await apiGet('competitions',{eventId:currentEvent.event_id});}catch(error){if(!localState.snapshot||error.name!=='TypeError')throw error;}
       const boot=await apiPost({action:'roundBootstrap',eventId:currentEvent.event_id,groupNo:Number(groupNo)});
       state.meta=boot.meta;course=boot.course;allGroups=boot.groups;allScores=boot.scores;
+      if(boot.meta?.group_finished||boot.groups.some(p=>Number(p.group_no)===Number(groupNo)&&p.group_finished))throw Error('Group scores are permanently locked after Finish Group');
       await originalSelect(groupNo);await preparedGroups();await refreshLocalStatus();void synchronize({force:true,review:true});
-    }catch(error){alert(error.message);}
+    }catch(error){if(/Group scores are permanently locked/i.test(error.message)){await rememberGroupFinished(currentEvent.event_id,groupNo);if(document.getElementById('groupScreen').classList.contains('active'))renderGroupList();}alert(error.message);}
   };
   function resultSplits(p) {
     return '<div class="v2-splits">'+
@@ -517,8 +539,8 @@
       if(saved?.local_pending)card.querySelectorAll('button,input,textarea').forEach(el=>el.disabled=true);
     });
     finishGate().catch(error=>showMessage('scoreMessage',error.message,'bad'));
-    if(state.meta?.locked || state.meta?.revealed_at || currentEvent.locked) {
-      const note=document.createElement('p');note.className='v2-locked';note.textContent='Final results are permanently locked.';tools.before(note);
+    if(state.meta?.locked || state.meta?.revealed_at || currentEvent.locked || groupFinished()) {
+      const note=document.createElement('p');note.className='v2-locked';note.textContent=groupFinished()?'Your group has finished. Scores are locked.':'Final results are permanently locked.';tools.before(note);
       document.querySelectorAll('#scorePlayers button,#scorePlayers textarea,#v2ScoreTools button,#v2ScoreTools select,#nextButton')
         .forEach(el=>el.disabled=true);
     }
@@ -565,6 +587,7 @@
   const sync=V2Sync.create({local,backend:API_URL,transport:rawPost,credential:recoveryCredential,activeEvent:()=>currentEvent?.event_id,
     onError:error=>{document.getElementById('v2LocalSummary').textContent=friendly(error);},
     onChange:async(draft,error)=>{
+      if(error&&/Group scores are permanently locked/i.test(error.message))await rememberGroupFinished(draft.identity.eventId,draft.identity.groupNo);
       if(localState.identity&&local.key(localState.identity)===draft.scope) {
         allScores=(await projection(draft.identity)).scores;
         if(error&&V2Sync.classify(error)==='credential'){
@@ -573,7 +596,7 @@
           if(cached?.credentialId===draft.identity.credentialId)await local.removeSession(draft.identity.backend,draft.identity.eventId,draft.identity.groupNo);
           state.group='';await preparedGroups();
         }
-        if(error&&/permanently locked/i.test(error.message)) {
+        if(error&&/permanently locked/i.test(error.message)&&!/Group scores are permanently locked/i.test(error.message)) {
           state.meta={...state.meta,locked:true};
           const snapshot=await local.getSnapshot(draft.identity);
           localState.snapshot=await local.prepare(draft.identity,{meta:state.meta,course:snapshot.course,groups:snapshot.group,scores:snapshot.acceptedScores,competitions:snapshot.competitions});
@@ -601,7 +624,7 @@
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')synchronize({force:true});});
   async function persist(advance) {
     if(localState.saving||!localState.identity)return;
-    if(state.meta?.locked||state.meta?.revealed_at||currentEvent?.locked){showMessage('scoreMessage','Final results are permanently locked. Pending requests remain available for export.','bad');return;}
+    if(state.meta?.locked||state.meta?.revealed_at||currentEvent?.locked||groupFinished()){showMessage('scoreMessage','Scores are permanently locked. Pending requests remain available for export.','bad');return;}
     const who=localState.identity,hole=Number(holeOrder[holeIndex]);
     // Reserve synchronously, before the first IndexedDB await, to prevent duplicate taps/advancement.
     localState.saving=true;
@@ -637,6 +660,7 @@
   }
   let finishPoll=null;
   async function showFinishedRound(eventId,finished) {
+    if(localState.identity?.eventId===eventId)await rememberGroupFinished(eventId,localState.identity.groupNo);
     if(finishPoll)clearInterval(finishPoll);
     if(finished.revealed) {
       state.meta={...state.meta,locked:true};
@@ -660,6 +684,7 @@
     if(holeIndex<17)return persist(true);
     try {
       await finishGate();if(document.getElementById('nextButton').disabled||localState.finishing)return;
+      if(!confirm('Finish your group? All scores will be permanently locked and cannot be edited.'))return;
       localState.finishing=true;document.getElementById('nextButton').disabled=true;
       const finished=await apiPost({action:'completeGroup',eventId:currentEvent.event_id,groupNo:selectedGroupNumber});
       await showFinishedRound(currentEvent.event_id,finished);
@@ -673,34 +698,61 @@
     if(state.dirty&&!confirm('Discard unsaved selections? Stored local requests will be kept.'))return;
     try{allScores=(await apiPost({action:'roundBootstrap',eventId:currentEvent.event_id,groupNo:selectedGroupNumber})).scores;state.pending=null;state.dirty=false;renderScoring();}catch(err){alert(err.message);}
   };recoveryPanel.querySelector('#v2ForgetLocal').before(reload);
-  const access=document.createElement('section');access.className='card v2-credentials';access.innerHTML='<div id="v2PinControls" hidden><div class="sub-title">Group scoring PINs</div><p>Generate a two-digit PIN after saving the groups. Share it privately with the group scorer. Rotating it ends existing group sessions.</p><label for="v2IssueGroup">Group number</label><input id="v2IssueGroup" type="number" min="1" inputmode="numeric" value="1"><button id="v2Issue" class="secondary-button">Generate / rotate group PIN</button></div><p id="v2Issued" role="status"></p><button id="v2Recover" class="secondary-button">Recover pending score writes</button><button id="v2AdminLogout">Sign out of admin</button>';
+  const access=document.createElement('section');access.id='v21AdminIssues';access.className='card v2-credentials';access.hidden=true;
+  access.innerHTML='<div id="v21IssueHeading" class="sub-title">Outstanding rounds</div><div id="v21IssueSelect"><label for="v21RevealRound">Round needing attention</label><select id="v21RevealRound"></select><p id="v21IssueDetail"></p></div><button id="v2Recover" class="secondary-button" hidden>Recover pending score writes</button><button id="v2Reveal" class="primary-button" hidden>Recover clubhouse reveal</button><button id="v21PinCorrection" class="secondary-button" hidden>Correct Nearest the Pin</button><div id="v2PinControls" hidden><div class="sub-title">Group scoring PINs</div><label for="v2IssueGroup">Unfinished group</label><input id="v2IssueGroup" type="number" min="1" inputmode="numeric" value="1"><button id="v2Issue" class="secondary-button">Generate / rotate group PIN</button></div><p id="v2Issued" role="status"></p>';
   document.getElementById('adminScreen').append(access);
+  let adminIssues=[],setupPinRound='';
+  const issueSelect=access.querySelector('#v21RevealRound'),issueDetail=access.querySelector('#v21IssueDetail'),issued=access.querySelector('#v2Issued');
+  const issueSelected=()=>adminIssues.find(r=>r.event_id===issueSelect.value);
+  function displayIssue() {
+    const r=issueSelected(),setupPins=Boolean(setupPinRound&&policy.mode==='group-pin');
+    access.hidden=!r&&!setupPins;
+    access.querySelector('#v21IssueHeading').textContent=setupPins&&!r?'Group scoring PINs':'Outstanding rounds';
+    access.querySelector('#v21IssueSelect').hidden=!r;
+    issueDetail.textContent=r?(r.reveal_ready?'All groups finished · reveal pending.':r.finished_count+' of '+r.group_count+' groups finished · '+r.complete_cards+' of '+r.player_count+' scorecards complete.')+(r.prepared_count?' '+r.prepared_count+' accepted operation(s) need recovery.':''):'';
+    access.querySelector('#v2Recover').hidden=!r?.prepared_count;
+    access.querySelector('#v2Reveal').hidden=!r?.reveal_ready;
+    access.querySelector('#v21PinCorrection').hidden=!r?.nearest_enabled;
+    const pins=access.querySelector('#v2PinControls');
+    pins.hidden=policy.mode!=='group-pin'||(!setupPins&&!r?.unfinished_groups.length);
+    pins.querySelectorAll('button,input').forEach(el=>el.disabled=pins.hidden);
+    if(!pins.hidden&&!setupPins)access.querySelector('#v2IssueGroup').value=r.unfinished_groups[0];
+    document.getElementById('adminPinCorrectionCard').classList.add('hidden');
+  }
+  window.refreshAdminIssues=async()=>{
+    const selected=issueSelect.value;
+    const data=await apiPost({action:'adminRoundIssues'});
+    adminIssues=data.issues;
+    setupPinRound='';
+    issueSelect.replaceChildren(...adminIssues.map(r=>new Option(formatEvent(r),r.event_id)));
+    if(adminIssues.some(r=>r.event_id===selected))issueSelect.value=selected;
+    issued.textContent='';
+    displayIssue();
+  };
+  issueSelect.onchange=()=>{issued.textContent='';displayIssue();};
   access.querySelector('#v2Issue').onclick=async()=>{
     const button=access.querySelector('#v2Issue');if(button.disabled)return;button.disabled=true;
-    document.getElementById('v2Issued').textContent='Generating PIN… Wait for this request before retrying.';
-    try{await refreshPolicy();if(policy.mode!=='group-pin')throw Error('Group PINs are disabled in PIN-free mode');const eventId=adminEventId||currentEvent?.event_id;if(!eventId)throw Error('Create a round and save groups first.');const r=await apiPost({action:'issueGroupCredential',eventId,groupNo:Number(document.getElementById('v2IssueGroup').value)});document.getElementById('v2Issued').textContent=r.pin;}
-    catch(error){document.getElementById('v2Issued').textContent=/lock.*timeout/i.test(error.message)?'The server is busy. Wait for other requests to finish, then try again.':friendly(error);}
-    finally{button.disabled=false;}
+    issued.textContent='Generating PIN…';
+    try{await refreshPolicy();if(policy.mode!=='group-pin')throw Error('Group PINs are disabled in PIN-free mode');const eventId=setupPinRound||issueSelected()?.event_id;if(!eventId)throw Error('Choose an outstanding round.');const r=await apiPost({action:'issueGroupCredential',eventId,groupNo:Number(document.getElementById('v2IssueGroup').value)});issued.textContent=r.pin;}
+    catch(error){issued.textContent=friendly(error);}finally{button.disabled=false;}
   };
-  access.querySelector('#v2Recover').onclick=async()=>{try{await apiPost({action:'recoverScores',eventId:adminEventId||currentEvent?.event_id});document.getElementById('v2Issued').textContent='Accepted score writes recovered. Reload scores before correcting.';}catch(err){document.getElementById('v2Issued').textContent=err.message;}};
-  const reveal=document.createElement('button');reveal.id='v2Reveal';reveal.textContent='Recover clubhouse reveal';reveal.className='primary-button';
-  access.append(reveal);
-  reveal.onclick=async()=>{
-    reveal.disabled=true;
-    try {
-      const {rounds}=await rawGet('rounds');
-      const eligible=rounds.filter(r=>!r.revealed&&['active','complete'].includes(r.status));
-      if(!eligible.length)throw Error('No rounds are awaiting reveal.');
-      const dialog=modal('Recover clubhouse reveal',`<label for="v21RevealRound">Round</label><select id="v21RevealRound">${eligible.map(r=>`<option value="${escape(r.event_id)}">${escape(formatEvent(r))}</option>`).join('')}</select><p>Final results are published and permanently locked only if every group finished all 18 holes.</p><p id="v21RevealError" role="alert"></p><button id="v21RecoverConfirm" class="primary-button">Recover reveal</button>`);
-      dialog.querySelector('#v21RecoverConfirm').onclick=async()=>{
-        const eventId=dialog.querySelector('#v21RevealRound').value,button=dialog.querySelector('#v21RecoverConfirm');button.disabled=true;
-        try{await apiPost({action:'revealResults',eventId});dialog.close();currentEvent=(await rawGet('currentEvent')).event;await openLeaderboard(false,eventId);}
-        catch(error){dialog.querySelector('#v21RevealError').textContent=friendly(error);button.disabled=false;}
-      };
-    }catch(err){document.getElementById('v2Issued').textContent=err.message;}
-    finally{reveal.disabled=false;}
+  access.querySelector('#v2Recover').onclick=async()=>{
+    const r=issueSelected();if(!r)return;
+    try{await apiPost({action:'recoverScores',eventId:r.event_id});await window.refreshAdminIssues();issued.textContent='Accepted score writes recovered.';}
+    catch(error){issued.textContent=friendly(error);}
   };
-  access.querySelector('#v2AdminLogout').onclick=()=>{state.admin='';adminPinValue='';document.getElementById('v2Issued').textContent='';showScreen('homeScreen');};
+  access.querySelector('#v21PinCorrection').onclick=()=>{const r=issueSelected();if(r)loadAdminPinCorrection(r.event_id);};
+  access.querySelector('#v2Reveal').onclick=async()=>{
+    const r=issueSelected();if(!r?.reveal_ready)return;
+    const dialog=modal('Recover clubhouse reveal',`<p>${escape(formatEvent(r))}: all groups have finished. Publish and permanently lock the results?</p><p id="v21RevealError" role="alert"></p><button id="v21RecoverConfirm" class="primary-button">Recover reveal</button>`);
+    dialog.querySelector('#v21RecoverConfirm').onclick=async()=>{
+      const button=dialog.querySelector('#v21RecoverConfirm');button.disabled=true;
+      try{await apiPost({action:'revealResults',eventId:r.event_id});dialog.close();currentEvent=(await rawGet('currentEvent')).event;await openLeaderboard(false,r.event_id);}
+      catch(error){dialog.querySelector('#v21RevealError').textContent=friendly(error);button.disabled=false;}
+    };
+  };
+  const adminHome=document.querySelector('#adminScreen .back');
+  adminHome.id='v2AdminLogout';adminHome.onclick=()=>{state.admin='';adminPinValue='';issued.textContent='';access.hidden=true;showScreen('homeScreen');};
   // Keep setup controls within the existing V2 adapter; no V1 functions are edited.
   const saveGroupsOriginal=saveGroupSetup,createOriginal=createRound;
   createRound=async function(){if(setup.creating)return;setup.creating=true;try{await createOriginal();}finally{setup.creating=false;}};
@@ -711,6 +763,7 @@
         document.querySelector('#adminCompetitionsCard .sub-title').textContent='Select Comps & Start Round';
         document.querySelector('#adminCompetitionsCard .primary-button').textContent='Save Comps & Start Round';
         showMessage('drawMessage','Groups saved ✓. Select competitions, then start the round.','good');
+        if(policy.mode==='group-pin'){setupPinRound=adminEventId;adminIssues=[];displayIssue();}
       }
     }finally{setup.saving=false;}
   };
@@ -734,7 +787,7 @@
       // A completed start remains retryable if refreshing the menu fails.
       await new Promise(resolve=>setTimeout(resolve,650));
       const current=await rawGet('currentEvent');currentEvent=current.event;
-      showScreen('homeScreen');
+      state.admin='';adminPinValue='';access.hidden=true;showScreen('homeScreen');
     }catch(error){showMessage('adminCompetitionMessage','Round start unconfirmed: '+friendly(error)+' Retry the same choices; saved data is retained.','bad');}
     finally{setup.starting=false;button.disabled=false;if(button.textContent!=='Saved ✓')button.textContent='Save Comps & Start Round';}
   };
@@ -753,7 +806,7 @@
     };
   }
   function canResume(snapshot) {
-    return !snapshot.meta?.locked&&!snapshot.meta?.revealed_at&&!snapshot.event?.locked&&
+    return !snapshot.meta?.locked&&!snapshot.meta?.revealed_at&&!snapshot.event?.locked&&!snapshot.meta?.group_finished&&!snapshot.group.some(p=>p.group_finished)&&!knownFinished.has(finishedKey(snapshot.identity.eventId,snapshot.identity.groupNo))&&
       new Set(snapshot.course.map(h=>Number(h.hole)).filter(h=>h>=1&&h<=18)).size===18&&
       snapshot.group.length>0&&(snapshot.group.every(player=>isConfirmed(player.handicap_confirmed))||snapshot.acceptedScores.length>0);
   }
@@ -785,6 +838,7 @@
             const who=snapshot.identity,session=await local.getSession(who.backend,who.eventId,who.groupNo);
             if(!session||session.expires_at<=Date.now()||session.credentialId!==who.credentialId)throw Error('Prepared access expired. Reconnect and sign in again. Pending scores are retained.');
             state.admin='';adminPinValue='';state.group=session.token;state.dirty=false;
+            if(navigator.onLine){currentEvent={...snapshot.event,event_id:who.eventId};allGroups=snapshot.group;await selectGroup(who.groupNo);return;}
             currentEvent={...snapshot.event,event_id:who.eventId,locked:!!(snapshot.meta?.locked||snapshot.meta?.revealed_at)};
             localState.identity=who;localState.snapshot=snapshot;localState.competitions=snapshot.competitions;
             state.meta=snapshot.meta;course=snapshot.course;allGroups=snapshot.group;allPlayers=snapshot.group;allScores=(await projection(who)).scores;

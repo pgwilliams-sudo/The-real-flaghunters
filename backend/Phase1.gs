@@ -117,11 +117,28 @@ function v2GroupPin(previousHash) {
     }
   }
 }
+// GroupStatus is the durable, irreversible group finish marker.
+function v2FinishedGroups(eventId) {
+  return new Set(getGroupStatus(eventId).map(r=>Number(r.group_no)));
+}
+function v2GroupFinished(eventId,groupNo) {
+  return v2FinishedGroups(eventId).has(Number(groupNo));
+}
+function v2RequireUnfinished(eventId,groupNo,playerIds=[]) {
+  const finished=v2FinishedGroups(eventId);
+  if(finished.has(Number(groupNo))||legacyGetGroups(eventId).some(p=>finished.has(Number(p.group_no))&&playerIds.some(id=>String(id)===String(p.player_id))))
+    throw Error('Group scores are permanently locked after Finish Group');
+}
+function v2GroupsWithFinish(eventId) {
+  const finished=v2FinishedGroups(eventId);
+  return getGroups(eventId).map(p=>({...p,group_finished:finished.has(Number(p.group_no))}));
+}
 function v2OpenGroup(data) {
   return withScriptLock(()=>{
     v2Writable(data.eventId);v2ScoringStarted(data.eventId);
     const groupNo=Number(data.groupNo),members=getGroups(data.eventId).filter(p=>p.group_no===groupNo);
     if(!Number.isInteger(groupNo)||groupNo<1||!members.length)throw Error('Invalid scoring group');
+    v2RequireUnfinished(data.eventId,groupNo);
     const policy=v2ScoringPolicy();
     if(policy.mode==='pin-free')return {ok:true,...v2Issue('scorer',data.eventId,groupNo),scoring_access_mode:policy.mode};
     const row=v2Rows('ScoringCredentials').reverse().find(r=>{
@@ -231,6 +248,7 @@ function v2EnsureImmutableRow(table,operation,key,revision,data) {
 function v2RecoverOperation(o,meta=v2Meta(o.payload.event_id)) {
   // Status and review requests can recover accepted intents outside the scoring entry point.
   if(!meta&&v2RoundLocked(getEventById(o.payload.event_id),meta)) throw Error('Results are permanently locked');
+  v2RequireUnfinished(o.payload.event_id,undefined,o.payload.changes.map(c=>c.after.player_id));
   o.payload.changes.forEach(c=>{
     v2EnsureImmutableRow('ScoresV2',o.operation_id,c.key,c.after.revision,c.after);
     v2EnsureImmutableRow('ScoreHistory',o.operation_id,c.key,c.after.revision,c);
@@ -257,6 +275,7 @@ function v2SaveLocked(data,actor,dryRun=false) {
       if(p.actor.credential_id!==actor.credential_id || p.request_hash!==requestHash || p.event_id!==eventId) throw new Error('Operation ID reused with different request');
       v2Recover(eventId); return p.result;
     }
+    v2RequireUnfinished(eventId,actor.role==='scorer'?actor.group_no:undefined,(data.scores||[]).map(s=>s.playerId));
     // Recover all earlier accepted intents BEFORE checking this request's expected revisions.
     v2Recover(eventId);
     const hole=Number(data.hole),incoming=data.scores;
@@ -348,7 +367,8 @@ function v2ReviewOperation(data,actor) {
     if(!meta&&v2RoundLocked(event,meta)) throw Error('Results are permanently locked');
     v2Recover(String(data.eventId));
     const ids=(data.scores||[]).map(s=>String(s.playerId));
-    return {...status,meta,scores:getScores(data.eventId).filter(s=>ids.includes(String(s.player_id))&&Number(s.hole)===Number(data.hole))};
+    const finished=v2FinishedGroups(data.eventId),groupFinished=legacyGetGroups(data.eventId).some(p=>ids.includes(String(p.player_id))&&finished.has(Number(p.group_no)));
+    return {...status,meta:{...meta,group_finished:groupFinished},scores:getScores(data.eventId).filter(s=>ids.includes(String(s.player_id))&&Number(s.hole)===Number(data.hole))};
   });
 }
 function v2ResolveOperation(data,actor) {
@@ -409,6 +429,7 @@ function doGet(e) {
       return jsonResponse({ok:true,app:'The Real Flag Hunters',version:'2.1',api_generation:'v2-phase1',
         scoring_access_mode:policy.mode,scoring_access_revision:policy.revision,message:'V2 '+environment+' backend'});
     }
+    if(action==='groups') return jsonResponse({ok:true,groups:v2GroupsWithFinish(eventId)});
     if(action==='scorecard') return jsonResponse({ok:true,scorecard:v2Scorecard(eventId,String(p.playerId||''))});
     if(action==='scores') return jsonResponse({ok:true,scores:v2PublicScores(eventId)});
     if(action==='leaderboard') return jsonResponse({ok:true,leaderboard:getLeaderboard(eventId),revealed:v2ResultsRevealed(eventId)});
@@ -449,10 +470,12 @@ function doPost(e) {
     if(action==='revealResults') return jsonResponse(v2RevealResults(data,actor));
     if(action==='completeGroup') return jsonResponse(completeGroup({...data,_v2Actor:actor}));
     if(action==='startRound') return jsonResponse(v2StartRound(data,actor));
+    if(action==='adminRoundIssues') {v2Admin(actor);return jsonResponse({ok:true,issues:v2AdminRoundIssues()});}
+    if(action==='adminSetupPlayers') {v2Admin(actor);return jsonResponse({ok:true,players:v2AdminSetupPlayers(String(data.eventId||''))});}
     if(action==='adminCompetitionData') {v2Admin(actor);return jsonResponse({ok:true,...getCompetitionData(data.eventId)});}
 
     if(action==='issueGroupCredential') return jsonResponse(withScriptLock(()=>{
-      v2Admin(actor); v2Writable(data.eventId);
+      v2Admin(actor); v2Writable(data.eventId);v2RequireUnfinished(data.eventId,data.groupNo);
       if(v2ScoringPolicy().mode!=='group-pin')throw Error('Group PINs are disabled in PIN-free mode');
       const group=getGroups(data.eventId).filter(p=>p.group_no===Number(data.groupNo));
       if(!group.length || group.filter(p=>p.scorer).length!==1) throw new Error('Group must have one assigned scorer');
@@ -464,7 +487,7 @@ function doPost(e) {
       const issued=v2Issue('scorer',data.eventId,data.groupNo,{pin_hash:v2Hash(pin)});
       return {ok:true,pin,credential_id:issued.credential_id,expires_at:issued.expires_at};
     }));
-    if(action==='verifyGroupCredential') { v2Scope(actor,data.eventId,[],data.groupNo); return jsonResponse({ok:true,actor}); }
+    if(action==='verifyGroupCredential') { v2Scope(actor,data.eventId,[],data.groupNo);v2RequireUnfinished(data.eventId,data.groupNo); return jsonResponse({ok:true,actor}); }
     if(action==='scoreHistory') {
       v2Scope(actor,data.eventId,[data.playerId]);
       const committed=new Set(v2Operations(data.eventId).filter(o=>o.state==='COMMITTED').map(o=>o.operation_id));
@@ -473,9 +496,9 @@ function doPost(e) {
     }
     if(action==='roundBootstrap') {
       v2Scope(actor,data.eventId,[],data.groupNo);
-      const meta=v2Meta(data.eventId),groups=getGroups(data.eventId);
+      const meta=v2Meta(data.eventId),groups=v2GroupsWithFinish(data.eventId);
       const ownPlayers=new Set(groups.filter(p=>p.group_no===actor.group_no).map(p=>String(p.player_id)));
-      return jsonResponse({ok:true,meta,course:meta?v2Course(meta):getCourse(),groups,
+      return jsonResponse({ok:true,meta:meta?{...meta,group_finished:v2GroupFinished(data.eventId,data.groupNo)}:meta,course:meta?v2Course(meta):getCourse(),groups,
         scores:getScores(data.eventId).filter(s=>actor.role==='admin'||ownPlayers.has(String(s.player_id)))});
     }
     if(action==='saveHoleScores' || action==='saveScore') {
@@ -499,6 +522,7 @@ function doPost(e) {
     }
     if(action==='confirmGroupHandicaps' && v2Meta(data.eventId)) return jsonResponse(withScriptLock(()=>{
       v2Scope(actor,data.eventId,(data.handicaps||[]).map(h=>h.player_id),data.groupNo);
+      v2RequireUnfinished(data.eventId,data.groupNo);
       const meta=v2Writable(data.eventId),members=legacyGetGroups(data.eventId).filter(p=>p.group_no===Number(data.groupNo));
       v2Recover(String(data.eventId));
       if(!members.length || !Array.isArray(data.handicaps) || data.handicaps.length!==members.length || new Set(data.handicaps.map(h=>String(h.player_id))).size!==members.length) throw new Error('Confirm every group member exactly once');
@@ -548,6 +572,47 @@ function v2CreateEvent(data) {
 function v2RoundDate(value) {
   if(value instanceof Date) return Utilities.formatDate(value,Session.getScriptTimeZone(),'yyyy-MM-dd');
   return /^\d{4}-\d{2}-\d{2}/.exec(String(value))?.[0]||'';
+}
+// Admin input defaults are read-only. Use the player's latest actual appearance,
+ // not the round's date alone, an abandoned draw, or a calculated playing handicap.
+function v2AdminSetupPlayers(eventId) {
+  const target=getEventById(eventId),targetMeta=v2Meta(eventId);
+  if(!target||!targetMeta||!targetMeta.start_required||targetMeta.started_at||v2RoundLocked(target,targetMeta))throw Error('Choose an unstarted new round');
+  const date=v2RoundDate(target.date);
+  if(!date)throw Error('New round date is invalid');
+  const players=getPlayers(),wanted=new Set(players.map(p=>String(p.player_id))),latest=new Map();
+  const previous=getRowsAsObjects(sheetNamed('Events')).filter(r=>String(r.event_id)!==eventId&&['active','complete'].includes(String(r.status).toLowerCase())&&v2RoundDate(r.date)&&v2RoundDate(r.date)<=date).reverse().sort((a,b)=>v2RoundDate(b.date).localeCompare(v2RoundDate(a.date)));
+  for(const round of previous){
+    if(!wanted.size)break;
+    const id=String(round.event_id),meta=v2Meta(id);
+    if(meta?.start_required&&!meta.started_at)continue;
+    const candidates=getGroups(id).filter(p=>wanted.has(String(p.player_id))&&(!meta||p.handicap_confirmed===true)&&p.handicap_index!==null&&p.handicap_index!==''&&p.handicap_index!==undefined);
+    if(!candidates.length)continue;
+    const played=new Set(getScores(id).map(s=>String(s.player_id)));
+    for(const player of candidates){
+      const pid=String(player.player_id);
+      if(!played.has(pid))continue;
+      let index;try{index=validateHandicapIndex(Number(player.handicap_index));}catch(_){continue;}
+      latest.set(pid,{handicap_index:index,handicap_date:v2RoundDate(round.date)});wanted.delete(pid);
+    }
+  }
+  return players.map(p=>({...p,...latest.get(String(p.player_id))}));
+}
+// Only started, unlocked V2 rounds appear as outstanding. This read never recovers
+// operations, creates sheets, changes scores, or exposes final results to scorers.
+function v2AdminRoundIssues() {
+  return v2RoundResultsIndex().rounds.flatMap(round=>{
+    const id=round.event_id,meta=v2Meta(id);
+    if(!meta||v2RoundLocked(round,meta))return [];
+    const groups=getGroups(id),numbers=[...new Set(groups.map(p=>Number(p.group_no)))],finished=v2FinishedGroups(id);
+    const prepared=v2Operations(id).filter(o=>o.state==='PREPARED').length;
+    const scores=getScores(id),completeCards=groups.filter(p=>Array.from({length:18},(_,i)=>i+1).every(h=>scores.some(s=>String(s.player_id)===String(p.player_id)&&Number(s.hole)===h))).length;
+    if(!numbers.length&&!prepared)return [];
+    const finishedCount=numbers.filter(n=>finished.has(n)).length;
+    const competition=competitionRecord(id);
+    return [{...round,group_count:numbers.length,finished_count:finishedCount,unfinished_groups:numbers.filter(n=>!finished.has(n)),prepared_count:prepared,complete_cards:completeCards,player_count:groups.length,
+      reveal_ready:numbers.length>0&&finishedCount===numbers.length&&completeCards===groups.length,nearest_enabled:competition.enabled===true}];
+  });
 }
 function v2CompletedResults() {
   // The production Events sheet contains official rounds. Synthetic fixtures use a separate workbook.

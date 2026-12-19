@@ -99,11 +99,11 @@ test('final group finish recovers accepted operations and auto-draws Blind Pairs
   assert.equal(get(h,'competitions').blind_pairs.length,0);
   assert.equal(get(h,'scorecard',{playerId:'p1'}).scorecard.holes.length,15);
   h.fault(2,'after');
-  const result=h.save({scores:[{playerId:'p1',status:'scored',gross:5,expectedRevision:1,reason:'Accepted before reveal'}]});
+  const result=h.save({credential:h.group2,scores:[{playerId:'p5',status:'scored',gross:5,expectedRevision:1,reason:'Accepted before reveal'}]});
   h.clearFault();assert.equal(result.ok,false);
   assert.ok(h.ctx.v2Operations(eventId).some(o=>o.state==='PREPARED'));
   const last=h.post({action:'completeGroup',credential:h.group2,eventId,groupNo:2});assert.equal(last.ok,true,last.error);assert.equal(last.revealed,true);
-  const final=get(h,'leaderboard').leaderboard.find(p=>p.player_id==='p1');assert.equal(final.front9.gross,37);
+  const final=get(h,'leaderboard').leaderboard.find(p=>p.player_id==='p5');assert.equal(final.front9.gross,37);
   assert.ok(h.ctx.v2Operations(eventId).every(o=>o.state==='COMMITTED'));
   const pairs=get(h,'competitions').blind_pairs;assert.equal(pairs.length,4);assert.equal(new Set(pairs.flat()).size,8);
   assert.deepEqual(h.post({action:'completeGroup',credential:h.group2,eventId,groupNo:2}),last);

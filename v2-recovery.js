@@ -3,6 +3,7 @@
   'use strict';
   const id=()=>root.crypto.randomUUID?root.crypto.randomUUID():Array.from(root.crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join('');
   function message(error) {
+    if(/Group scores are permanently locked/i.test(error.message))return 'This group has finished. Pending requests remain available for export; no resubmission is allowed.';
     if(/permanently locked/i.test(error.message))return 'Final results are permanently locked. Pending requests remain available for export; no resubmission is allowed.';
     if(error.name==='QuotaExceededError')return 'Device storage is full. This action was not completed. Keep existing scores and export a recovery copy.';
     if(error.name==='AbortError')return 'Recovery was interrupted. Saved requests are retained. Use Retry synchronization when ready.';
@@ -40,6 +41,7 @@
     }
     async function decide(review,choice,selected=[],reason='',confirmed=false) {
       if(confirmed!==true)throw Error('Confirm your reviewed choice before recovery');
+      if(review.meta?.group_finished)throw Error('Group scores are permanently locked after Finish Group. Keep/export the pending request.');
       if(review.meta?.locked||review.meta?.revealed_at)throw Error('Final results are permanently locked. Keep/export the pending request.');
       let replacement=null;
       if(choice==='local') {
@@ -62,3 +64,4 @@
   }
   root.V2Recovery={create,message};
 })(globalThis);
+
