@@ -1327,7 +1327,8 @@ function hideMessage(id) {
 
 async function apiGet(
   action,
-  params = {}
+  params = {},
+  options = {}
 ) {
 
   const query =
@@ -1338,7 +1339,8 @@ async function apiGet(
 
   const response =
     await fetch(
-      API_URL + '?' + query.toString()
+      API_URL + '?' + query.toString(),
+      {signal:options.signal,cache:options.cache}
     );
 
   const data =

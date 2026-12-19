@@ -25,6 +25,41 @@ const V2Busy=(()=>{
   }
   return {run,bind};
 })();
+/* Prepared sessions are useful offline, but cannot establish an online group's
+ * current completion status. Query only the public group-finish projection.
+ * Concurrent renders share the read, and an unavailable read never grants access. */
+const V2PreparedGroupStatus=(()=>{
+  function create({fetchGroups,recordFinished,now=Date.now,maxAge=15000}) {
+    const cached=new Map(),inFlight=new Map();
+    async function read(eventId,force=false) {
+      if(inFlight.has(eventId))return inFlight.get(eventId);
+      const prior=cached.get(eventId);
+      if(!force&&prior&&now()-prior.at<maxAge)return prior.groups;
+      const request=(async()=>{
+        const result=await fetchGroups(eventId);
+        if(!Array.isArray(result.groups)||result.groups.some(p=>!Number.isInteger(Number(p.group_no))||Number(p.group_no)<1||typeof p.group_finished!=='boolean'))throw Error('Could not verify group completion');
+        const groups=new Map();
+        for(const row of result.groups) {
+          const group=Number(row.group_no);
+          groups.set(group,(groups.get(group)??true)&&!row.group_finished);
+        }
+        for(const [group,unfinished] of groups)if(!unfinished)await recordFinished(eventId,group);
+        cached.set(eventId,{at:now(),groups});
+        return groups;
+      })();
+      inFlight.set(eventId,request);
+      try{return await request;}catch(error){cached.delete(eventId);throw error;}finally{inFlight.delete(eventId);}
+    }
+    async function verify(snapshots,force=false) {
+      const events=[...new Set(snapshots.map(s=>s.identity.eventId))],status=new Map();
+      await Promise.all(events.map(async id=>{try{status.set(id,await read(id,force));}catch(_){status.set(id,null);}}));
+      return {snapshots:snapshots.filter(s=>status.get(s.identity.eventId)?.get(Number(s.identity.groupNo))===true),
+        unavailable:events.some(id=>status.get(id)===null)};
+    }
+    return {read,verify};
+  }
+  return {create};
+})();
 /* V2 adapter: transactional local group drafts; admin credentials remain in memory. */
 (() => {
   'use strict';
@@ -44,16 +79,28 @@ const V2Busy=(()=>{
   }
   const rawGet=apiGet,rawPost=apiPost,local=V2Local;
   const localState={identity:null,snapshot:null,competitions:null,saving:false,finishing:false};
-  const knownFinished=new Set();
+  const knownFinished=new Set(),persistedFinished=new Set();
   const finishedKey=(eventId,groupNo)=>JSON.stringify([eventId,Number(groupNo)]);
   const groupFinished=()=>!!(state.meta?.group_finished||localState.identity&&knownFinished.has(finishedKey(localState.identity.eventId,localState.identity.groupNo)));
-  async function rememberGroupFinished(eventId,groupNo){
-    knownFinished.add(finishedKey(eventId,groupNo));
+  async function recordGroupFinished(eventId,groupNo){
+    const key=finishedKey(eventId,groupNo);
+    knownFinished.add(key);
     if(localState.identity?.eventId===eventId&&localState.identity.groupNo===Number(groupNo))state.meta={...state.meta,group_finished:true};
     if(currentEvent?.event_id===eventId)allGroups=allGroups.map(p=>Number(p.group_no)===Number(groupNo)?{...p,group_finished:true}:p);
-    try{await local.markGroupFinished(API_URL,eventId,groupNo);}catch(error){console.warn('Group finished on server; local finish cache could not be updated',error);}
+    if(!persistedFinished.has(key))try{await local.markGroupFinished(API_URL,eventId,groupNo);persistedFinished.add(key);}catch(error){console.warn('Group finished on server; local finish cache could not be updated',error);}
+  }
+  async function rememberGroupFinished(eventId,groupNo){
+    await recordGroupFinished(eventId,groupNo);
     await preparedGroups();
   }
+  const preparedStatus=V2PreparedGroupStatus.create({
+    fetchGroups:async eventId=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+      try{return await rawGet('groups',{eventId},{signal:controller.signal,cache:'no-store'});}
+      finally{clearTimeout(timer);}
+    },
+    recordFinished:recordGroupFinished
+  });
   const escape=escapeHtml;
   let localBootstrap=false;
   function id() { return crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(24)),x=>x.toString(16).padStart(2,'0')).join(''); }
@@ -123,6 +170,7 @@ const V2Busy=(()=>{
     }
     if(screen==='homeScreen'||screen==='scoreScreen')reload.hidden=screen!=='scoreScreen';
     baseShowScreen(screen);
+    if(screen==='homeScreen')void preparedGroups({force:true});
   };
   const scoreStatus=document.getElementById('v2ScoreStatus');
   const recoveryLink=document.getElementById('v2ScoreRecoveryLink');
@@ -248,10 +296,7 @@ const V2Busy=(()=>{
     if(action==='status')acceptPolicy(result);
     if(action==='groups'&&params?.eventId&&result.groups){
       const finished=[...new Set(result.groups.filter(p=>p.group_finished).map(p=>Number(p.group_no)))];
-      for(const number of finished){
-        const key=finishedKey(params.eventId,number);
-        if(!knownFinished.has(key)){knownFinished.add(key);try{await local.markGroupFinished(API_URL,params.eventId,number);}catch(_){}}
-      }
+      for(const number of finished)await recordGroupFinished(params.eventId,number);
       if(finished.length)void preparedGroups();
     }
     if(action==='competitions'&&localState.identity?.eventId===(params?.eventId||currentEvent?.event_id)) {
@@ -848,14 +893,25 @@ const V2Busy=(()=>{
       snapshot.group.length>0&&(snapshot.group.every(player=>isConfirmed(player.handicap_confirmed))||snapshot.acceptedScores.length>0);
   }
   let preparationRequest=0;
-  async function preparedGroups() {
+  async function preparedGroups({force=false}={}) {
     const request=++preparationRequest;
     const holder=document.getElementById('v2PreparedGroups');
     const groupReadiness=document.getElementById('v2GroupReadiness');
     const scoreReadiness=document.getElementById('v2ScoreReadiness');
     try {
-      const snapshots=(await local.prepared(API_URL)).filter(canResume);
+      const candidates=(await local.prepared(API_URL)).filter(canResume);
       if(request!==preparationRequest)return;
+      let snapshots=candidates,unavailable=false;
+      if(navigator.onLine&&candidates.length){
+        // Do not display a stale Resume shortcut while checking on startup/reconnect.
+        holder.hidden=false;holder.textContent='Checking saved groups…';
+        const checked=await preparedStatus.verify(candidates,force);
+        if(request!==preparationRequest)return;
+        if(navigator.onLine){snapshots=checked.snapshots;unavailable=checked.unavailable;}
+      }
+      // recordGroupFinished updates knownFinished durably even if the local copy
+      // was read before the server responded.
+      snapshots=snapshots.filter(canResume);
       const appReady=V2OfflineAssets.ready();
       const groupReady=snapshots.some(snapshot=>snapshot.identity.eventId===currentEvent?.event_id);
       const currentReady=snapshots.some(snapshot=>localState.identity&&snapshot.key===local.key(localState.identity));
@@ -864,15 +920,24 @@ const V2Busy=(()=>{
       scoreReadiness.hidden=!currentReady||!appReady;
       scoreReadiness.textContent='Ready to play offline';
       holder.replaceChildren();
-      holder.hidden=!snapshots.length&&navigator.onLine;
-      if(!snapshots.length){holder.textContent='Reconnect to open a group before playing offline.';return;}
+      holder.hidden=!snapshots.length&&navigator.onLine&&!unavailable;
+      if(!snapshots.length){holder.textContent=unavailable?'Could not check your saved groups. Reconnect and try again.':'Reconnect to open a group before playing offline.';return;}
       for(const snapshot of snapshots){
         const button=document.createElement('button');button.type='button';button.className='v2-text-button';
         const date=formatDate(snapshot.event?.date);
         button.textContent='Resume Group '+snapshot.identity.groupNo+(date?' · '+date:'');
         button.onclick=async()=>{
           try{
-            const who=snapshot.identity,session=await local.getSession(who.backend,who.eventId,who.groupNo);
+            const who=snapshot.identity;
+            if(!canResume(snapshot))throw Error('Group scores are permanently locked after Finish Group');
+            if(navigator.onLine){
+              const status=await preparedStatus.read(who.eventId,true);
+              if(status.get(Number(who.groupNo))!==true||!canResume(snapshot)){
+                await preparedGroups();
+                throw Error('This group is no longer available for scoring.');
+              }
+            }
+            const session=await local.getSession(who.backend,who.eventId,who.groupNo);
             if(!session||session.expires_at<=Date.now()||session.credentialId!==who.credentialId)throw Error('Prepared access expired. Reconnect and sign in again. Pending scores are retained.');
             state.admin='';adminPinValue='';state.group=session.token;state.dirty=false;
             if(navigator.onLine){currentEvent={...snapshot.event,event_id:who.eventId};allGroups=snapshot.group;await selectGroup(who.groupNo);return;}
@@ -910,10 +975,18 @@ const V2Busy=(()=>{
     else showMessage('homeMessage','Reconnect to open a group before playing offline.','info');
   };
   for(const id of ['v2RetryLocal','v2ReviewLocal','v2ForgetLocal','v2ScoreRecoveryLink'])V2Busy.bind(document.getElementById(id),'score-recovery');
-  window.addEventListener('pageshow',preparedGroups);
-  window.addEventListener('online',preparedGroups);
-  window.addEventListener('offline',preparedGroups);
-  window.addEventListener('v2OfflineReadiness',preparedGroups);
+  window.addEventListener('pageshow',()=>preparedGroups({force:true}));
+  window.addEventListener('online',()=>preparedGroups({force:true}));
+  window.addEventListener('offline',()=>preparedGroups());
+  window.addEventListener('v2OfflineReadiness',()=>preparedGroups());
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState==='visible'&&document.getElementById('homeScreen').classList.contains('active'))void preparedGroups({force:true});
+  });
+  // If another device finishes while the home screen is left open, remove the
+  // shortcut on the next foreground check. Never poll during scoring/offline.
+  setInterval(()=>{
+    if(navigator.onLine&&document.visibilityState==='visible'&&document.getElementById('homeScreen').classList.contains('active')&&document.querySelector('#v2PreparedGroups button'))void preparedGroups({force:true});
+  },30000);
   refreshLocalStatus();void preparedGroups();
   void synchronize({force:true});
   if(API_URL&&navigator.onLine) Promise.resolve(initialise()).then(()=>{refreshLocalStatus();void synchronize({force:true});});
