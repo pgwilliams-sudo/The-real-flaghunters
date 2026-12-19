@@ -605,7 +605,7 @@
 
     <button
       class="menu-button primary"
-      onclick="openScoring()"
+      onclick="return V2Busy.run(this,()=>openScoring(),'home-navigation')"
     >
 
       <strong>
@@ -621,7 +621,7 @@
 
     <button
       class="menu-button"
-      onclick="openLeaderboard()"
+      onclick="return V2Busy.run(this,()=>openLeaderboard(),'home-navigation')"
     >
 
       <strong>
@@ -637,7 +637,7 @@
 
     <button
       class="menu-button"
-      onclick="openSeason()"
+      onclick="return V2Busy.run(this,()=>openSeason(),'home-navigation')"
     >
 
       <strong>
@@ -653,7 +653,7 @@
 
     <button
       class="v2-admin-link"
-      onclick="openAdmin()"
+      onclick="return V2Busy.run(this,()=>openAdmin(),'home-navigation')"
     >
 
       <strong>
@@ -729,7 +729,7 @@
     <button
       id="confirmHandicapsButton"
       class="primary-button"
-      onclick="confirmGroupHandicaps()"
+      onclick="return V2Busy.run(this,()=>confirmGroupHandicaps(),'handicap-confirm')"
     >
       Confirm handicaps &amp; start scoring
     </button>
@@ -780,7 +780,7 @@
       <button
         id="nextButton"
         class="primary-button"
-        onclick="saveAndNext()"
+        onclick="return V2Busy.run(this,()=>saveAndNext(),'score-save')"
       >
         Save & Next
       </button>
@@ -819,7 +819,7 @@
 
       <button
         class="primary-button"
-        onclick="openLeaderboard(false,currentEvent?.event_id)"
+        onclick="return V2Busy.run(this,()=>openLeaderboard(false,currentEvent?.event_id),'finish-results')"
       >
         View Leaderboard
       </button>
@@ -858,7 +858,7 @@
     <div id="v2ResultControls" class="v2-filters" hidden>
       <label for="v2ResultRound">Round</label>
       <select id="v2ResultRound" onchange="chooseResultRound(this.value)"></select>
-      <button type="button" class="secondary-button" onclick="openCompetitions()">Competition results</button>
+      <button type="button" class="secondary-button" onclick="return V2Busy.run(this,()=>openCompetitions(),'result-navigation')">Competition results</button>
     </div>
 
     <div class="card">
@@ -944,7 +944,7 @@
 
       <button
         class="primary-button"
-        onclick="adminLogin()"
+        onclick="return V2Busy.run(this,()=>adminLogin(),'admin-login')"
       >
         Login
       </button>
@@ -1022,7 +1022,7 @@
 
       <button
         class="primary-button"
-        onclick="createRound()"
+        onclick="return V2Busy.run(this,()=>createRound(),'admin-setup')"
       >
         Create New Round
       </button>
@@ -1106,7 +1106,7 @@
 
       <button
         class="primary-button"
-        onclick="saveGroupSetup()"
+        onclick="return V2Busy.run(this,()=>saveGroupSetup(),'admin-setup')"
       >
         Save Groups
       </button>
@@ -1151,7 +1151,7 @@
 
   <button
     class="primary-button"
-    onclick="saveAdminCompetitions()"
+    onclick="return V2Busy.run(this,()=>saveAdminCompetitions(),'admin-setup')"
   >
     Save Competitions
   </button>
@@ -1224,7 +1224,7 @@
   <button
     id="adminPinCorrectionButton"
     class="primary-button"
-    onclick="saveAdminPinCorrection()"
+    onclick="return V2Busy.run(this,()=>saveAdminPinCorrection(),'admin-correction')"
   >
     Save Correction
   </button>
@@ -1719,7 +1719,7 @@ function renderGroupList() {
         status.textContent = 'Finished · scores locked';
         status.className = 'group-finished-label';
         button.append(status);
-      } else button.onclick = () => selectGroup(groupNo);
+      } else button.onclick = () => V2Busy.run(button,()=>selectGroup(groupNo),'group-choice');
 
 
       container
@@ -3233,10 +3233,6 @@ async function adminLogin() {
     );
 
 
-    showScreen(
-      'adminScreen'
-    );
-
     try {
       const eventData = await apiGet('currentEvent');
 
@@ -3252,6 +3248,7 @@ async function adminLogin() {
         'bad'
       );
     }
+    showScreen('adminScreen');
 
   }
 
@@ -4733,7 +4730,7 @@ function renderNearestPin() {
         <p>${event.status === 'complete' && event.revealed
           ? 'No draw recorded.'
           : 'Blind Pairs results appear after clubhouse reveal.'}</p>
-        ${adminCanDraw ? '<button class="primary-button" onclick="drawCompetitionPairsUI()">Draw Blind Pairs</button>' : ''}
+        ${adminCanDraw ? '<button class="primary-button" onclick="return V2Busy.run(this,()=>drawCompetitionPairsUI(),&quot;competition-draw&quot;)">Draw Blind Pairs</button>' : ''}
       `;
     }
 
@@ -4982,7 +4979,7 @@ function render() {
       screen.innerHTML = `
         <button
           class="back"
-          onclick="openLeaderboard(true)"
+          onclick="return V2Busy.run(this,()=>openLeaderboard(true),'result-navigation')"
         >
           ← Results
         </button>
@@ -5001,7 +4998,7 @@ function render() {
 
         <button
           class="secondary-button"
-          onclick="openCompetitions()"
+          onclick="return V2Busy.run(this,()=>openCompetitions(),'result-navigation')"
         >
           Refresh results
         </button>
@@ -5321,7 +5318,7 @@ async function saveAdminCompetitions() {
         <button
           class="secondary-button"
           id="keepPinButton"
-          onclick="submitLivePin('keep')"
+          onclick="return V2Busy.run(this,()=>submitLivePin('keep'),'pin-save')"
         >
           Keep current leader
         </button>
@@ -5329,7 +5326,7 @@ async function saveAdminCompetitions() {
         <button
           class="primary-button"
           id="challengePinButton"
-          onclick="submitLivePin('challenge')"
+          onclick="return V2Busy.run(this,()=>submitLivePin('challenge'),'pin-save')"
         >
           Record new leader
         </button>

@@ -121,3 +121,10 @@ dialog input, dialog textarea { width:100%; box-sizing:border-box; margin:10px 0
 
 #v21AdminIssues[hidden],#v21AdminIssues [hidden]{display:none!important;}
 .group-finished-label{display:block;margin-top:6px;font-weight:700;}
+
+/* Pending action feedback; the owning action retains native disabled control. */
+button[data-v2-busy="true"] { opacity:.72; cursor:wait; }
+button[data-v2-busy="true"]::after { content:"Working…"; display:block; font-size:.8em; font-weight:600; margin-top:.25em; }
+
+.v2-leaderboard tr[data-v2-busy="true"] { opacity:.65; cursor:wait; }
+.v2-leaderboard tr[data-v2-busy="true"] th .v2-table-name::after { content:" · Loading…"; }

@@ -1,3 +1,30 @@
+/* A user action owns its busy state until its actual promise settles.
+ * Do not change native disabled: existing scoring/validation code owns it.
+ * Distinct keys protect mutually exclusive choices even when buttons are rerendered. */
+const V2Busy=(()=>{
+  const active=new Map();
+  function run(button,work,key=button) {
+    if(!button||active.has(key)||button.getAttribute('data-v2-busy')==='true')return;
+    active.set(key,button);
+    const priorBusy=button.getAttribute('aria-busy'),priorDisabled=button.getAttribute('aria-disabled');
+    button.setAttribute('data-v2-busy','true');button.setAttribute('aria-busy','true');button.setAttribute('aria-disabled','true');
+    function restore(name,value){if(value===null)button.removeAttribute(name);else button.setAttribute(name,value);}
+    return (async()=>{
+      try{return await work();}
+      finally{
+        active.delete(key);button.removeAttribute('data-v2-busy');
+        restore('aria-busy',priorBusy);restore('aria-disabled',priorDisabled);
+      }
+    })();
+  }
+  function bind(button,key=button) {
+    const handler=button.onclick;
+    if(typeof handler!=='function')throw Error('Busy action needs a click handler');
+    button.onclick=event=>run(button,()=>handler.call(button,event),key);
+    return button;
+  }
+  return {run,bind};
+})();
 /* V2 adapter: transactional local group drafts; admin credentials remain in memory. */
 (() => {
   'use strict';
@@ -58,13 +85,15 @@
     return new Promise(resolve=>{
       const d=modal('Group scoring access','<form id="v2Access"><label for="v2Code">Enter your two-digit group PIN</label><input id="v2Code" type="password" inputmode="numeric" pattern="[0-9]{2}" minlength="2" maxlength="2" autocomplete="off" required><button class="primary-button">Open group</button><p id="v2AccessError" role="alert"></p></form>');
       d.addEventListener('close',()=>resolve(null),{once:true});
-      d.querySelector('form').onsubmit=async event=>{
+      d.querySelector('form').onsubmit=event=>{
         event.preventDefault();const pin=d.querySelector('input').value;
+        return V2Busy.run(d.querySelector('form button'),async()=>{
         try {
           const result=await rawPost({action:'openGroup',pin,eventId,groupNo});
           await rememberSession(eventId,groupNo,result);
           resolve(result.token);d.close();
         }catch(err){d.querySelector('#v2AccessError').textContent=friendly(err);if(/Group scores are permanently locked/i.test(err.message)){await rememberGroupFinished(eventId,groupNo);if(document.getElementById('groupScreen').classList.contains('active'))renderGroupList();d.querySelector('form button').disabled=true;}}
+        });
       };
     });
   }
@@ -132,11 +161,12 @@
       if(pending.length){
         const retry=document.createElement('button');retry.type='button';retry.textContent='Retry synchronization';
         retry.onclick=async()=>{retry.disabled=true;await synchronize({force:true,review:true});await recoveryDialog();};
-        d.querySelector('#v2Close').before(retry);
+        V2Busy.bind(retry);d.querySelector('#v2Close').before(retry);
       }
-      d.querySelectorAll('[data-reauth-group]').forEach(button=>button.onclick=()=>{d.close();state.admin='';adminPinValue='';selectGroup(Number(button.dataset.reauthGroup));});
+      d.querySelectorAll('[data-reauth-group]').forEach(button=>button.onclick=()=>{d.close();state.admin='';adminPinValue='';return selectGroup(Number(button.dataset.reauthGroup));});
       d.querySelectorAll('[data-review-operation]').forEach(button=>button.onclick=()=>reviewOperation(button.dataset.reviewOperation));
       d.querySelectorAll('[data-resume-operation]').forEach(button=>button.onclick=()=>synchronize({force:true,review:true,operationId:button.dataset.resumeOperation}));
+      d.querySelectorAll('#v2ExportLocal,[data-reauth-group],[data-review-operation],[data-resume-operation]').forEach(button=>V2Busy.bind(button,'recovery-dialog'));
     }).catch(error=>alert(friendly(error)));
   }
   async function reviewOperation(operationId) {
@@ -180,6 +210,7 @@
         try {await recovery.decide(review,approved.choice,approved.selected,approved.reason,true);d.close();await synchronize({force:true,review:true,operationId});await refreshProjection();await recoveryDialog();}
         catch(error){submitting=false;decision=null;confirmation.hidden=true;d.querySelectorAll('button,input,textarea').forEach(el=>el.disabled=false);d.querySelector('#v2RecoveryMessage').textContent=friendly(error);}
       };
+      V2Busy.bind(d.querySelector('#v2RecoveryConfirmSubmit'));
       d.querySelector('#v2KeepServer').onclick=()=>choose('server');d.querySelector('#v2ResubmitLocal').onclick=()=>choose('local');
     }catch(error){await recoveryDialog(friendly(error));}
   }
@@ -369,11 +400,11 @@
     finally{scorecardLoading=false;}
   }
   leaderboard.addEventListener('click',event=>{
-    const card=event.target.closest('[data-scorecard-player]');if(card)openPlayerScorecard(card);
+    const card=event.target.closest('[data-scorecard-player]');if(card)V2Busy.run(card,()=>openPlayerScorecard(card),'player-scorecard');
   });
   leaderboard.addEventListener('keydown',event=>{
     const card=event.target.closest('[data-scorecard-player]');
-    if(card&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openPlayerScorecard(card);}
+    if(card&&(event.key==='Enter'||event.key===' ')){event.preventDefault();V2Busy.run(card,()=>openPlayerScorecard(card),'player-scorecard');}
   });
 
   const seasonYear=document.getElementById('v2SeasonYear'),seasonPanel=document.getElementById('v2SeasonPanel');
@@ -480,9 +511,11 @@
   seasonViews.onclick=event=>{
     const view=event.target.dataset.view;
     if(!view)return;
-    season.view=view;
-    seasonViews.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===view)));
-    void showSeason(seasonYear.value);
+    return V2Busy.run(event.target,()=>{
+      season.view=view;
+      seasonViews.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.view===view)));
+      return showSeason(seasonYear.value);
+    },'season-view');
   };
   seasonPanel.onchange=event=>{
     if(event.target.id==='v2StatsSort') {
@@ -529,7 +562,7 @@
         {
           const label=document.createElement('label');label.textContent='Reason if correcting this accepted score';
           const input=document.createElement('textarea');input.maxLength=500;input.rows=2;input.className='v2-reason';input.dataset.playerId=player.player_id;if(saved.local_pending)input.value=saved.reason||'';input.setAttribute('aria-label','Correction reason for '+player.player_name);input.oninput=()=>{state.pending=null;state.dirty=true;finishGate().catch(error=>showMessage('scoreMessage',error.message,'bad'));};label.append(input);card.append(label);
-          const history=document.createElement('button');history.type='button';history.textContent='Revision history';history.onclick=()=>showHistory(player.player_id);card.append(history);
+          const history=document.createElement('button');history.type='button';history.textContent='Revision history';history.onclick=()=>showHistory(player.player_id);V2Busy.bind(history,'revision-history');card.append(history);
         }
         if(!state.meta) {
           const warning=document.createElement('p');warning.className='v2-note';warning.textContent='Legacy round: numeric scoring and audited corrections only. Historical course inputs are unknown; corrections use the legacy course lookup. New rounds use immutable snapshots.';card.append(warning);
@@ -697,7 +730,7 @@
   const reload=document.createElement('button');reload.textContent='Reload scores';reload.hidden=true;reload.onclick=async()=>{
     if(state.dirty&&!confirm('Discard unsaved selections? Stored local requests will be kept.'))return;
     try{allScores=(await apiPost({action:'roundBootstrap',eventId:currentEvent.event_id,groupNo:selectedGroupNumber})).scores;state.pending=null;state.dirty=false;renderScoring();}catch(err){alert(err.message);}
-  };recoveryPanel.querySelector('#v2ForgetLocal').before(reload);
+  };V2Busy.bind(reload);recoveryPanel.querySelector('#v2ForgetLocal').before(reload);
   const access=document.createElement('section');access.id='v21AdminIssues';access.className='card v2-credentials';access.hidden=true;
   access.innerHTML='<div id="v21IssueHeading" class="sub-title">Outstanding rounds</div><div id="v21IssueSelect"><label for="v21RevealRound">Round needing attention</label><select id="v21RevealRound"></select><p id="v21IssueDetail"></p></div><button id="v2Recover" class="secondary-button" hidden>Recover pending score writes</button><button id="v2Reveal" class="primary-button" hidden>Recover clubhouse reveal</button><button id="v21PinCorrection" class="secondary-button" hidden>Correct Nearest the Pin</button><div id="v2PinControls" hidden><div class="sub-title">Group scoring PINs</div><label for="v2IssueGroup">Unfinished group</label><input id="v2IssueGroup" type="number" min="1" inputmode="numeric" value="1"><button id="v2Issue" class="secondary-button">Generate / rotate group PIN</button></div><p id="v2Issued" role="status"></p>';
   document.getElementById('adminScreen').append(access);
@@ -741,7 +774,7 @@
     try{await apiPost({action:'recoverScores',eventId:r.event_id});await window.refreshAdminIssues();issued.textContent='Accepted score writes recovered.';}
     catch(error){issued.textContent=friendly(error);}
   };
-  access.querySelector('#v21PinCorrection').onclick=()=>{const r=issueSelected();if(r)loadAdminPinCorrection(r.event_id);};
+  access.querySelector('#v21PinCorrection').onclick=()=>{const r=issueSelected();if(r)return loadAdminPinCorrection(r.event_id);};
   access.querySelector('#v2Reveal').onclick=async()=>{
     const r=issueSelected();if(!r?.reveal_ready)return;
     const dialog=modal('Recover clubhouse reveal',`<p>${escape(formatEvent(r))}: all groups have finished. Publish and permanently lock the results?</p><p id="v21RevealError" role="alert"></p><button id="v21RecoverConfirm" class="primary-button">Recover reveal</button>`);
@@ -750,7 +783,9 @@
       try{await apiPost({action:'revealResults',eventId:r.event_id});dialog.close();currentEvent=(await rawGet('currentEvent')).event;await openLeaderboard(false,r.event_id);}
       catch(error){dialog.querySelector('#v21RevealError').textContent=friendly(error);button.disabled=false;}
     };
+    V2Busy.bind(dialog.querySelector('#v21RecoverConfirm'),'admin-reveal');
   };
+  for(const id of ['v2Issue','v2Recover','v2Reveal','v21PinCorrection'])V2Busy.bind(access.querySelector('#'+id), 'admin-recovery');
   const adminHome=document.querySelector('#adminScreen .back');
   adminHome.id='v2AdminLogout';adminHome.onclick=()=>{state.admin='';adminPinValue='';issued.textContent='';access.hidden=true;showScreen('homeScreen');};
   // Keep setup controls within the existing V2 adapter; no V1 functions are edited.
@@ -847,7 +882,7 @@
             await refreshLocalStatus();void synchronize({force:true});
           }catch(error){modal('Prepared group unavailable','<p role="alert">'+escape(friendly(error))+'</p>');}
           finally{localBootstrap=false;}
-        };holder.append(button);
+        };V2Busy.bind(button,'group-choice');holder.append(button);
       }
     }catch(error){
       if(request!==preparationRequest)return;
@@ -872,6 +907,7 @@
     else if(groups.length)groups[0].focus();
     else showMessage('homeMessage','Reconnect to open a group before playing offline.','info');
   };
+  for(const id of ['v2RetryLocal','v2ReviewLocal','v2ForgetLocal','v2ScoreRecoveryLink'])V2Busy.bind(document.getElementById(id),'score-recovery');
   window.addEventListener('pageshow',preparedGroups);
   window.addEventListener('online',preparedGroups);
   window.addEventListener('offline',preparedGroups);
