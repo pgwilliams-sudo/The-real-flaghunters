@@ -3083,7 +3083,13 @@ async function refreshLeaderboard() {
     if (request === resultRequest) {
       selectedResultRound.revealed = data.revealed;
       if (data.revealed) clearInterval(leaderboardTimer);
-      renderLeaderboard(data.leaderboard || []);
+      const rows=data.leaderboard||[];
+      let scores=null;
+      if(data.revealed&&V2Countback.hasTies(rows)) {
+        document.getElementById('leaderboardTable').textContent='Resolving tied scores…';
+        try{scores=await window.getFinalCountbackScores(eventId);}catch(error){console.warn('Countback unavailable',error);}
+      }
+      if(request===resultRequest&&selectedResultRound?.event_id===eventId)renderLeaderboard(rows,scores);
     }
   } catch (error) {
     if (request === resultRequest) {

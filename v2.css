@@ -139,3 +139,14 @@ button[data-v2-busy="true"]::after { content:"Working…"; display:block; font-s
 
 .v2-leaderboard tr[data-v2-busy="true"] { opacity:.65; cursor:wait; }
 .v2-leaderboard tr[data-v2-busy="true"] th .v2-table-name::after { content:" · Loading…"; }
+
+/* Keep the main compact leaderboard at five columns; ranks live with names.
+   Only tied final scores get a separate countback comparison below. */
+.v2-rank { display:inline-block; min-width:1.55em; font-variant-numeric:tabular-nums; color:#365642; }
+.v2-countback { border-top:1px solid #d8dfd8; margin-top:16px; padding-top:12px; }
+.v2-countback h3 { margin:0 0 4px; font-size:1rem; }
+.v2-countback-group { margin-top:14px; }
+.v2-countback-table { table-layout:fixed; font-size:.85rem; }
+.v2-countback-table th:first-child { width:44%; overflow-wrap:anywhere; }
+.v2-countback-table th,.v2-countback-table td { text-align:center; padding:6px 2px; }
+.v2-countback-table th:first-child { text-align:left; }

@@ -60,6 +60,48 @@ const V2PreparedGroupStatus=(()=>{
   }
   return {create};
 })();
+/* Same physical-hole Stableford countback as backend POTY. Never apply it to
+ * partial/live results or invent points for an incomplete final scorecard. */
+const V2Countback=(()=>{
+  const starts=[10,13,16,18],labels=['Last 9','Last 6','Last 3','Hole 18'];
+  const total=p=>Number(p.stableford??p.total?.stableford??0);
+  const cmp=(a,b)=>{for(let i=0;i<starts.length;i++){const delta=b[i]-a[i];if(delta)return delta;}return 0;};
+  function hasTies(rows){return new Set(rows.map(total)).size<rows.length;}
+  function breakdown(row,scores) {
+    const holes=new Map();
+    for(const score of scores) {
+      if(String(score.player_id)!==String(row.player_id))continue;
+      const hole=Number(score.hole),points=Number(score.stableford);
+      if(!Number.isInteger(hole)||hole<1||hole>18||holes.has(hole)||score.stableford==null||String(score.stableford).trim()===''||!Number.isInteger(points)||points<0)return null;
+      holes.set(hole,points);
+    }
+    if(holes.size!==18||[...holes.values()].reduce((a,b)=>a+b,0)!==total(row))return null;
+    return starts.map(start=>[...holes].reduce((n,[hole,points])=>n+(hole>=start?points:0),0));
+  }
+  function rank(rows,scores,revealed) {
+    const sorted=[...rows].sort((a,b)=>total(b)-total(a)),ranked=[],ties=[];
+    for(let i=0;i<sorted.length;) {
+      let j=i+1;while(j<sorted.length&&total(sorted[j])===total(sorted[i]))j++;
+      const group=sorted.slice(i,j).map(p=>({...p,countback:null}));
+      const tied=group.length>1;
+      if(tied&&revealed&&Array.isArray(scores))for(const p of group)p.countback=breakdown(p,scores);
+      const applied=tied&&revealed&&group.every(p=>Array.isArray(p.countback));
+      if(applied)group.sort((a,b)=>cmp(a.countback,b.countback));
+      let place=i+1;
+      group.forEach((p,k)=>{
+        if(k&&applied&&cmp(group[k-1].countback,p.countback)!==0)place=i+k+1;
+        p.rank=place;
+        p.shared=(k>0&&(!applied||cmp(group[k-1].countback,p.countback)===0))||(k+1<group.length&&(!applied||cmp(p.countback,group[k+1].countback)===0));
+        if(!applied)p.countback=null;
+        ranked.push(p);
+      });
+      if(tied)ties.push({points:total(group[0]),applied,rows:group});
+      i=j;
+    }
+    return {rows:ranked,ties,revealed};
+  }
+  return {rank,hasTies,labels};
+})();
 /* V2 adapter: transactional local group drafts; admin credentials remain in memory. */
 (() => {
   'use strict';
@@ -401,14 +443,34 @@ const V2PreparedGroupStatus=(()=>{
   }
   const scoreLegend='<p class="v21-score-legend"><span class="v21-hole-score v21-birdie">3</span> Birdie <span class="v21-hole-score v21-eagle">2</span> Eagle <span class="v21-hole-score v21-bogey">5</span> Bogey <span class="v21-hole-score v21-double">6</span> Double+</p>';
   const leaderboard=document.getElementById('leaderboardTable');
-  function leaderboardTable(rows) {
+  const finalCountbackCache=new Map();
+  window.getFinalCountbackScores=async eventId=>{
+    if(finalCountbackCache.has(eventId))return finalCountbackCache.get(eventId);
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
+    try{
+      const data=await rawGet('scores',{eventId},{signal:controller.signal,cache:'no-store'});
+      if(!Array.isArray(data.scores))throw Error('Countback scores unavailable');
+      finalCountbackCache.set(eventId,data.scores);return data.scores;
+    }finally{clearTimeout(timer);}
+  };
+  function countbackNote(ranked) {
+    if(!ranked.revealed)return '<p class="v2-note">Tied live scores share a provisional place. Countback is applied only after clubhouse reveal.</p>';
+    const method='<section class="v2-countback"><h3>Countback</h3><p class="v2-note">Ties on total Stableford points are separated by the highest points on holes 10–18, then 13–18, then 16–18, then hole 18. If still tied, players share the place.</p>';
+    if(!ranked.ties.length)return method+'<p>No tied total scores.</p></section>';
+    return method+ranked.ties.map(tie=>`<div class="v2-countback-group"><strong>${tie.points} Stableford points</strong>${tie.applied?
+      `<table class="v2-season-table v2-countback-table"><thead><tr><th scope="col">Player</th><th scope="col">L9</th><th scope="col">L6</th><th scope="col">L3</th><th scope="col">18</th></tr></thead><tbody>${tie.rows.map(p=>`<tr><th scope="row">${p.rank}${p.shared?'=':'.'} ${escape(p.name)}</th>${p.countback.map(n=>`<td>${n}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+      :'<p class="v2-note">Countback could not be verified; these players share a place until the complete scorecards are available. Reopen Results to retry.</p>'}</div>`).join('')+'</section>';
+  }
+  function leaderboardTable(rows,scores=null) {
     if(!rows.length)return '<p>No players yet.</p>';
-    const revealed=rows[0].revealed;
+    const revealed=rows.every(p=>p.revealed===true);
+    const ranked=V2Countback.rank(rows,scores,revealed);
+    rows=ranked.rows;
     const points=split=>`${split.stableford}${split.partial?'*':''}`;
     return `<p class="message info">${revealed?'Final results · scores locked.':'Partial results · holes 16–18 hidden. B9 is partial through hole 15; Gross and Stb use holes 1–15.'}</p><table class="v2-leaderboard"><caption>Tap a player row for their scorecard. F9/B9: Stableford for physical holes 1–9/10–18. * = partial; Gross — = incomplete (BLOB).</caption><colgroup><col class="v2-col-player"><col class="v2-col-gross"><col class="v2-col-stb"><col class="v2-col-nine"><col class="v2-col-nine"></colgroup><thead><tr><th scope="col">Player</th><th scope="col">Gross</th><th scope="col">Stb</th><th scope="col">F9</th><th scope="col">B9</th></tr></thead><tbody>`+
-      rows.map(p=>`<tr tabindex="0" data-scorecard-player="${escape(p.player_id)}" aria-label="Open scorecard for ${escape(p.name)}; ${p.total.holes} recorded visible holes"><th scope="row"><span class="v2-table-name" title="${escape(p.name)}">${escape(p.name)}</span></th><td>${p.total.gross_incomplete?'<abbr title="Incomplete (BLOB)" aria-label="Gross incomplete due to BLOB">—</abbr>':p.total.gross}${p.total.partial?'*':''}</td><td class="v2-table-stb">${points(p.total)}</td><td>${points(p.front9)}</td><td>${points(p.back9)}</td></tr>`).join('')+'</tbody></table>';
+      rows.map(p=>`<tr tabindex="0" data-scorecard-player="${escape(p.player_id)}" aria-label="Place ${p.rank}${p.shared?', shared':''}; open scorecard for ${escape(p.name)}; ${p.total.holes} recorded visible holes"><th scope="row"><span class="v2-table-name" title="${escape(p.name)}"><span class="v2-rank">${p.rank}${p.shared?'=':'.'}</span> ${escape(p.name)}</span></th><td>${p.total.gross_incomplete?'<abbr title="Incomplete (BLOB)" aria-label="Gross incomplete due to BLOB">—</abbr>':p.total.gross}${p.total.partial?'*':''}</td><td class="v2-table-stb">${points(p.total)}</td><td>${points(p.front9)}</td><td>${points(p.back9)}</td></tr>`).join('')+'</tbody></table>'+countbackNote(ranked);
   }
-  renderLeaderboard=rows=>{leaderboard.innerHTML=leaderboardTable(rows);};
+  renderLeaderboard=(rows,scores)=>{leaderboard.innerHTML=leaderboardTable(rows,scores);};
   let scorecardLoading=false;
   async function openPlayerScorecard(card) {
     if(scorecardLoading)return;
