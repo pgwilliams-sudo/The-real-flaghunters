@@ -109,3 +109,12 @@ dialog input, dialog textarea { width:100%; box-sizing:border-box; margin:10px 0
 #v2RecoveryConfirm { border:2px solid #826000; border-radius:8px; padding:12px; margin:12px 0; background:#fff4d9; }
 #v2RecoveryConfirm[hidden] { display:none; }
 #v2RecoveryConfirm button { display:block; width:100%; margin:8px 0; }
+
+
+/* Golf score notation: colour and shape, only for strokes relative to hole par. */
+.v21-hole-score {display:inline-flex;align-items:center;justify-content:center;min-width:1.75em;height:1.75em;line-height:1.1;padding:0 .15em;box-sizing:border-box;font-weight:700;border:2px solid transparent;vertical-align:middle;}
+.v21-birdie {border-color:#c52335;color:#aa1426;border-radius:50%;background:#fff;}
+.v21-eagle {border-color:#c5a000;color:#493800;border-radius:50%;background:#fff4a8;}
+.v21-bogey {border-color:#1763b4;color:#15549a;border-radius:0;background:#fff;}
+.v21-double {border-color:#171717;color:#171717;border-radius:0;background:#fff;}
+.v21-score-legend {font-size:12px;line-height:2.4;display:flex;align-items:center;gap:5px;flex-wrap:wrap;}

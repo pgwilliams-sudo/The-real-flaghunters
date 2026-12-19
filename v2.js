@@ -285,9 +285,23 @@
   function splitMarkup(rows) {
     if(!rows.length)return '<p>No players yet.</p>';
     const revealed=rows[0].revealed;
-    return `<p class="message info">${revealed?'Clubhouse reveal · final results. All scores are locked.':'Live partial results · holes 16–18 hidden until admin reveal. Rankings use visible holes only.'}</p>`+
+    return `<p class="message info">${revealed?'Clubhouse reveal · final results. All scores are locked.':'Live partial results · holes 16–18 hidden until all groups finish. Rankings use visible holes only.'}</p>`+
       rows.map((p,i)=>`<article class="v2-result"><div class="v2-result-name"><strong>${i+1}. ${escape(p.name)}</strong><span>Playing Handicap ${Number(p.playing_handicap)}</span></div>${resultSplits(p)}</article>`).join('');
   }
+  function scoreMark(score,par) {
+    if(typeof score!=='number'||!Number.isFinite(score)||typeof par!=='number'||!Number.isFinite(par)||par<=0)return null;
+    const difference=score-par;
+    if(difference<=-2)return ['eagle',difference===-2?'Eagle':'Eagle or better'];
+    if(difference===-1)return ['birdie','Birdie'];
+    if(difference===1)return ['bogey','Bogey'];
+    if(difference>=2)return ['double','Double bogey or worse'];
+    return null;
+  }
+  function markedScore(score,par) {
+    const mark=scoreMark(score,par);
+    return mark?`<span class="v21-hole-score v21-${mark[0]}" title="${mark[1]}" aria-label="${score}, ${mark[1]}">${score}</span>`:escape(score??'—');
+  }
+  const scoreLegend='<p class="v21-score-legend"><span class="v21-hole-score v21-birdie">3</span> Birdie <span class="v21-hole-score v21-eagle">2</span> Eagle <span class="v21-hole-score v21-bogey">5</span> Bogey <span class="v21-hole-score v21-double">6</span> Double+</p>';
   const leaderboard=document.getElementById('leaderboardTable');
   function leaderboardTable(rows) {
     if(!rows.length)return '<p>No players yet.</p>';
@@ -308,7 +322,7 @@
       const d=modal('Player scorecard',`
         <div class="v2-scorecard-name">${escape(p.name)}</div>
         <p>${escape(formatEvent(selectedResultRound))} · Playing Handicap ${Number(p.playing_handicap)}</p>
-        <p>${p.revealed?'Final scorecard · scores locked.':'Partial scorecard · holes 16–18 hidden until admin reveal.'}</p>
+        <p>${p.revealed?'Final scorecard · scores locked.':'Partial scorecard · holes 16–18 hidden until all groups finish.'}</p>
         <dl class="v2-card-stats">
           <div><dt>Net total</dt><dd>${p.net??'—'}</dd></div>
           <div><dt>BLOBs</dt><dd>${p.blobs}</dd></div>
@@ -320,9 +334,9 @@
           <thead><tr><th scope="col">Hole</th><th scope="col">Par</th><th scope="col"><abbr title="Stroke index">SI</abbr></th>
             <th scope="col">Gross</th><th scope="col">Net</th><th scope="col"><abbr title="Stableford points">Pts</abbr></th></tr></thead>
           <tbody>${p.holes.map(h=>`<tr data-hole="${h.hole}"><th scope="row">${h.hole}</th><td>${h.par??'—'}</td>
-            <td>${h.stroke_index??'—'}</td><td>${h.status==='pickup'?'BLOB':h.gross??'—'}</td><td>${h.net??'—'}</td>
+            <td>${h.stroke_index??'—'}</td><td>${h.status==='pickup'?'BLOB':markedScore(h.gross,h.par)}</td><td>${markedScore(h.net,h.par)}</td>
             <td>${h.stableford??'—'}</td></tr>`).join('')}</tbody>
-        </table>${resultSplits(p)}`);
+        </table>${scoreLegend}${resultSplits(p)}`);
       d.classList.add('v2-scorecard-dialog');d.setAttribute('aria-label','Player scorecard');
       const back=document.createElement('button');back.type='button';back.className='v2-scorecard-back';back.textContent='Back to leaderboard';back.onclick=()=>d.close();d.prepend(back);back.focus();
       d.addEventListener('close',()=>{
@@ -378,7 +392,7 @@
     const tee=season.eclectics[season.tee],start=season.nine==='front'?1:10;
     const headings=Array.from({length:9},(_,i)=>`<th scope="col">${start+i}</th>`).join('');
     const rows=rankedRows(tee[season.view][season.nine],p=>p.total).map(p=>`<tr><th scope="row">${escape(p.name)}</th>
-      <td>${p.rank}</td>${p.holes.map(score=>`<td>${score??'—'}</td>`).join('')}
+      <td>${p.rank}</td>${p.holes.map((score,i)=>`<td>${markedScore(score,tee.pars?.[start+i-1])}</td>`).join('')}
       <td>${p.total??'—'}</td><td>${p.complete?'Complete':p.holes_recorded+'/9 holes'}</td></tr>`).join('');
     return `<h2>${title}</h2>
       <label for="v2EclecticTee">Course and tee</label>
@@ -389,7 +403,7 @@
         <button type="button" data-nine="back" aria-pressed="${season.nine==='back'}">Back nine</button>
       </div>
       ${rows?seasonTable(title,'<th scope="col">Player</th><th scope="col">Rank</th>'+headings+
-        '<th scope="col">Total</th><th scope="col">Card</th>',rows,'v2-eclectic-table'):'<p>No players for these tees.</p>'}`;
+        '<th scope="col">Total</th><th scope="col">Card</th>',rows,'v2-eclectic-table')+scoreLegend:'<p>No players for these tees.</p>'}`;
   }
   async function showSeason(year) {
     const request=++season.request;
@@ -524,14 +538,18 @@
     const pickup=holeScores[player.player_id]==='pickup';
     if(pickup) {document.getElementById('display-'+player.player_id).textContent='BLOB';document.getElementById('points-'+player.player_id).textContent='Picked up · 0 Stableford points';}
     else originalDisplay(player,hole);
+    const display=document.getElementById('display-'+player.player_id);
+    const value=holeScores[player.player_id],mark=scoreMark(value,Number(hole.par));
+    if(display&&!pickup&&mark)display.innerHTML=markedScore(value,Number(hole.par));
     document.getElementById('score-'+player.player_id)?.querySelector('.v2-pickup')?.setAttribute('aria-pressed',String(pickup));
   };
   async function showHistory(playerId) {
     try {
+      const par=Number(getCurrentCourseHole()?.par);
       const result=await apiPost({action:'scoreHistory',eventId:currentEvent.event_id,playerId,hole:holeOrder[holeIndex]});
       if(!Array.isArray(result?.history)||result.history.some(row=>!row?.after||!row.actor))throw Error('Revision history response was incomplete. No scores were changed. Close this panel and try again.');
-      const display=s=>s ? (s.score_status==='pickup'?'BLOB':String(s.gross)):'Not scored';
-      modal('Immutable revision history',result.history.map(c=>`<article class="v2-history-entry"><strong>Revision ${Number(c.after.revision)}: ${escape(display(c.before))} → ${escape(display(c.after))}</strong><p>${escape(c.reason)}</p><p>${escape(c.actor.role)} · ${escape(c.actor.credential_id)}</p><time>${escape(c.after.updated_at)}</time></article>`).join('')||'<p>No revisions.</p>');
+      const display=s=>s ? (s.score_status==='pickup'?'BLOB':markedScore(s.gross,par)):'Not scored';
+      modal('Immutable revision history',result.history.map(c=>`<article class="v2-history-entry"><strong>Revision ${Number(c.after.revision)}: ${display(c.before)} → ${display(c.after)}</strong><p>${escape(c.reason)}</p><p>${escape(c.actor.role)} · ${escape(c.actor.credential_id)}</p><time>${escape(c.after.updated_at)}</time></article>`).join('')||'<p>No revisions.</p>');
     }catch(err){modal('Revision history unavailable',`<p role="alert">${escape(friendly(err))}</p>`);}
   }
   async function recoveryCredential(who) {
@@ -617,13 +635,34 @@
     }catch(error){showMessage('scoreMessage','Not saved on this device: '+friendly(error),'bad');}
     finally{localState.saving=false;controls.forEach(([el,disabled])=>{if(el.isConnected)el.disabled=disabled;});await refreshLocalStatus();await finishGate();}
   }
+  let finishPoll=null;
+  async function showFinishedRound(eventId,finished) {
+    if(finishPoll)clearInterval(finishPoll);
+    if(finished.revealed) {
+      state.meta={...state.meta,locked:true};
+      if(currentEvent?.event_id===eventId)currentEvent.locked=true;
+      if(localState.snapshot?.identity?.eventId===eventId) {
+        const snapshot=localState.snapshot;
+        // Preserve the known permanent lock on this device without dropping accepted scores.
+        try{localState.snapshot=await local.prepare(snapshot.identity,{...snapshot,meta:{...snapshot.meta,locked:true},groups:snapshot.group,scores:snapshot.acceptedScores});}catch(error){console.warn('Local reveal lock cache needs refresh',error);}
+      }
+      await openLeaderboard(false,eventId);
+      return;
+    }
+    await renderFinishedGroupResults(finished.group_results||[]);
+    showScreen('completeScreen');
+    finishPoll=setInterval(async()=>{
+      if(!document.getElementById('completeScreen').classList.contains('active')){clearInterval(finishPoll);finishPoll=null;return;}
+      try{const result=await rawGet('leaderboard',{eventId});if(result.revealed&&document.getElementById('completeScreen').classList.contains('active'))await showFinishedRound(eventId,result);}catch(_){}
+    },8000);
+  }
   saveAndNext=async()=>{
     if(holeIndex<17)return persist(true);
     try {
       await finishGate();if(document.getElementById('nextButton').disabled||localState.finishing)return;
       localState.finishing=true;document.getElementById('nextButton').disabled=true;
       const finished=await apiPost({action:'completeGroup',eventId:currentEvent.event_id,groupNo:selectedGroupNumber});
-      await renderFinishedGroupResults(finished.group_results||[]);showScreen('completeScreen');
+      await showFinishedRound(currentEvent.event_id,finished);
     }catch(error){showMessage('scoreMessage',error.message,'bad');}
     finally{localState.finishing=false;await finishGate();}
   };
@@ -644,16 +683,20 @@
     finally{button.disabled=false;}
   };
   access.querySelector('#v2Recover').onclick=async()=>{try{await apiPost({action:'recoverScores',eventId:adminEventId||currentEvent?.event_id});document.getElementById('v2Issued').textContent='Accepted score writes recovered. Reload scores before correcting.';}catch(err){document.getElementById('v2Issued').textContent=err.message;}};
-  const reveal=document.createElement('button');reveal.id='v2Reveal';reveal.textContent='Reveal final clubhouse results';reveal.className='primary-button';
+  const reveal=document.createElement('button');reveal.id='v2Reveal';reveal.textContent='Recover clubhouse reveal';reveal.className='primary-button';
   access.append(reveal);
   reveal.onclick=async()=>{
-    if(!confirm('Reveal final results and permanently lock this round? Scores cannot be corrected afterward.'))return;
     reveal.disabled=true;
     try {
-      const eventId=adminEventId||currentEvent?.event_id;
-      await apiPost({action:'revealResults',eventId});
-      currentEvent=(await rawGet('currentEvent')).event;
-      await openLeaderboard();
+      const {rounds}=await rawGet('rounds');
+      const eligible=rounds.filter(r=>!r.revealed&&['active','complete'].includes(r.status));
+      if(!eligible.length)throw Error('No rounds are awaiting reveal.');
+      const dialog=modal('Recover clubhouse reveal',`<label for="v21RevealRound">Round</label><select id="v21RevealRound">${eligible.map(r=>`<option value="${escape(r.event_id)}">${escape(formatEvent(r))}</option>`).join('')}</select><p>Final results are published and permanently locked only if every group finished all 18 holes.</p><p id="v21RevealError" role="alert"></p><button id="v21RecoverConfirm" class="primary-button">Recover reveal</button>`);
+      dialog.querySelector('#v21RecoverConfirm').onclick=async()=>{
+        const eventId=dialog.querySelector('#v21RevealRound').value,button=dialog.querySelector('#v21RecoverConfirm');button.disabled=true;
+        try{await apiPost({action:'revealResults',eventId});dialog.close();currentEvent=(await rawGet('currentEvent')).event;await openLeaderboard(false,eventId);}
+        catch(error){dialog.querySelector('#v21RevealError').textContent=friendly(error);button.disabled=false;}
+      };
     }catch(err){document.getElementById('v2Issued').textContent=err.message;}
     finally{reveal.disabled=false;}
   };
@@ -784,3 +827,4 @@
   if(API_URL&&navigator.onLine) Promise.resolve(initialise()).then(()=>{refreshLocalStatus();void synchronize({force:true});});
   else if(API_URL)showMessage('homeMessage','You’re offline. You can resume a group you’ve already opened.','info');
 })();
+

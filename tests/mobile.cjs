@@ -155,7 +155,7 @@ async function scenario(browser,name,viewport){
   await page.locator('.v2-scorecard-dialog[open]').waitFor();
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('.v2-scorecard-dialog[open]').count(),0);
-  // Complete synthetic scores through the real backend, then reveal through admin UI.
+  // Complete synthetic scores through the real backend; the last finish reveals automatically.
   for(let hole=1;hole<=18;hole++) {
     const saved=h.ctx.getScores('v2-event');
     const missing=Array.from({length:8},(_,i)=>i+1).filter(i=>!saved.some(s=>s.player_id==='p'+i&&s.hole===hole));
@@ -165,12 +165,7 @@ async function scenario(browser,name,viewport){
     assert.equal(h.post({action:'updatePinLeader',credential:h.admin,eventId:'v2-event',groupNo,hole:3,pinAction:'keep',expectedLeader:'p1'}).ok,true);
     assert.equal(h.post({action:'completeGroup',credential:h.admin,eventId:'v2-event',groupNo}).ok,true);
   }
-  await page.evaluate(()=>showScreen('homeScreen'));
-  await page.getByRole('button',{name:/^Admin$/}).click();
-  await page.locator('#adminPin').fill(h.properties.V2_ADMIN_SECRET);
-  await page.getByRole('button',{name:'Login',exact:true}).click();
-  await page.locator('#adminScreen.active').waitFor();
-  await page.locator('#v2Reveal').click();
+  await page.evaluate(()=>openLeaderboard(false,'v2-event'));
   await page.locator('#leaderboardScreen.active').waitFor();
   await page.locator('#leaderboardTable').getByText(/Final results/).waitFor();
   assert.ok((await page.locator('#leaderboardTable').innerText()).includes('Final results'));
@@ -184,6 +179,14 @@ async function scenario(browser,name,viewport){
   assert.equal(await scorecard.locator('tbody tr').count(),18);
   assert.ok((await scorecard.innerText()).includes('Final scorecard'));
   assert.ok((await scorecard.innerText()).includes('18-hole total'));
+  const finalCard=h.ctx.v2Scorecard('v2-event','p1');
+  for(const hole of finalCard.holes.filter(h=>h.status==='scored')){
+    const diff=hole.gross-hole.par,mark=diff<=-2?'eagle':diff===-1?'birdie':diff===1?'bogey':diff>=2?'double':null;
+    const gross=scorecard.locator('[data-hole="'+hole.hole+'"] td').nth(2);
+    assert.equal(await gross.locator('.v21-hole-score').count(),mark?1:0);
+    if(mark)assert.equal(await gross.locator('.v21-'+mark).count(),1);
+  }
+
   assert.ok((await scorecard.innerText()).includes('Incomplete (BLOB)'));
   assert.equal(await scorecard.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
   await scorecard.getByRole('button',{name:'Back to leaderboard',exact:true}).tap();
@@ -205,3 +208,4 @@ async function scenario(browser,name,viewport){
   if(fs.existsSync(webkit.executablePath())){const safari=await webkit.launch({headless:true});try{await scenario(safari,'WebKit iPhone',{width:390,height:844});await scenario(safari,'WebKit iPad',{width:820,height:1180});}finally{await safari.close();}}
   else console.log('LIMITATION: WebKit runtime unavailable; physical Safari testing required.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
+

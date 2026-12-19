@@ -3027,7 +3027,7 @@ let resultRounds = [];
 let selectedResultRound = null;
 let resultRequest = 0;
 
-async function openLeaderboard(keepRound = false) {
+async function openLeaderboard(keepRound = false, preferredRoundId = null) {
   if (leaderboardTimer) clearInterval(leaderboardTimer);
   showScreen('leaderboardScreen');
   const table = document.getElementById('leaderboardTable');
@@ -3057,7 +3057,7 @@ async function openLeaderboard(keepRound = false) {
       return new Option(label + status, round.event_id);
     }));
     controls.hidden = false;
-    await chooseResultRound(data.current_event_id);
+    await chooseResultRound(resultRounds.some(r=>r.event_id===preferredRoundId) ? preferredRoundId : data.current_event_id);
   } catch (error) {
     if (request === resultRequest) {
       table.textContent = navigator.onLine ? 'Results are unavailable. Try again shortly.' : 'Connect to view round results.';
@@ -5818,3 +5818,4 @@ async function saveAdminPinCorrection() {
 </body>
 
 </html>
+

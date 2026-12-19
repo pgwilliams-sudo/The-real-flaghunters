@@ -191,7 +191,13 @@ function getTeeData(event) {
   return {slope:Number(holes[0].slope),rating:Number(holes[0].course_rating),par:holes.reduce((s,h)=>s+Number(h.par),0)};
 }
 function getCurrentEvent() {
-  const event=legacyGetCurrentEvent(); if(!event) return event;
+  // Abandoned setup rows must never eclipse a round that actually started.
+  const eligible=getRowsAsObjects(sheetNamed('Events')).filter(event=>{
+    const status=String(event.status).toLowerCase(),meta=v2Meta(event.event_id);
+    return ['active','complete'].includes(status)&&(!meta?.start_required||!!meta.started_at);
+  }).sort((a,b)=>v2RoundDate(a.date).localeCompare(v2RoundDate(b.date)));
+  const event=eligible.filter(e=>String(e.status).toLowerCase()==='active').pop()||eligible.pop();
+  if(!event)return null;
   const meta=v2Meta(event.event_id); return {...event,schema_version:meta?2:1,locked:v2RoundLocked(event,meta)};
 }
 function getGroups(eventId) {
@@ -400,7 +406,7 @@ function doGet(e) {
     if(action==='status') {
       const policy=v2ScoringPolicy();
       const environment=v2Props().getProperty('V2_TEST_ONLY')==='true'?'test':'live';
-      return jsonResponse({ok:true,app:'The Real Flag Hunters',version:'2-stage47c',api_generation:'v2-phase1',
+      return jsonResponse({ok:true,app:'The Real Flag Hunters',version:'2.1',api_generation:'v2-phase1',
         scoring_access_mode:policy.mode,scoring_access_revision:policy.revision,message:'V2 '+environment+' backend'});
     }
     if(action==='scorecard') return jsonResponse({ok:true,scorecard:v2Scorecard(eventId,String(p.playerId||''))});
@@ -441,6 +447,7 @@ function doPost(e) {
     if(action==='resolveOperation')return jsonResponse(v2ResolveOperation(data,actor));
     if(action==='operationStatus')return jsonResponse(v2OperationStatus(data,actor));
     if(action==='revealResults') return jsonResponse(v2RevealResults(data,actor));
+    if(action==='completeGroup') return jsonResponse(completeGroup({...data,_v2Actor:actor}));
     if(action==='startRound') return jsonResponse(v2StartRound(data,actor));
     if(action==='adminCompetitionData') {v2Admin(actor);return jsonResponse({ok:true,...getCompetitionData(data.eventId)});}
 
@@ -548,16 +555,15 @@ function v2CompletedResults() {
     String(event.status).toLowerCase()==='complete'&&v2ResultsRevealed(String(event.event_id)));
 }
 function v2RoundResultsIndex() {
-  const completed=v2CompletedResults().sort((a,b)=>
-    v2RoundDate(b.date).localeCompare(v2RoundDate(a.date))||String(b.event_id).localeCompare(String(a.event_id)));
   const current=getCurrentEvent();
-  const status=String(current?.status).toLowerCase();
-  const inPlay=status==='active'||status==='complete'&&!v2ResultsRevealed(String(current.event_id));
-  const rounds=[...(inPlay?[current]:[]),...completed].map(event=>({
+  const rounds=getRowsAsObjects(sheetNamed('Events')).filter(event=>{
+    const status=String(event.status).toLowerCase(),meta=v2Meta(event.event_id);
+    return ['active','complete'].includes(status)&&(!meta?.start_required||!!meta.started_at);
+  }).reverse().sort((a,b)=>v2RoundDate(b.date).localeCompare(v2RoundDate(a.date))).map(event=>({
     event_id:String(event.event_id),date:v2RoundDate(event.date),course:event.course,tee:event.tee,
     status:event.status,revealed:v2ResultsRevealed(String(event.event_id))
   }));
-  return {rounds,current_event_id:rounds[0]?.event_id||null};
+  return {rounds,current_event_id:current?String(current.event_id):rounds[0]?.event_id||null};
 }
 function v2SeasonRounds(value) {
   const year=String(value||Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyy-MM-dd').slice(0,4));
@@ -581,9 +587,11 @@ function v2Eclectics(events) {
   for(const event of events) {
     if(!event.course||!event.tee) continue;
     const key=JSON.stringify([event.course,event.tee]);
-    if(!tees.has(key)) tees.set(key,{course:event.course,tee:event.tee,players:new Map()});
-    const {players}=tees.get(key);
-    const eventId=String(event.event_id);
+    if(!tees.has(key)) tees.set(key,{course:event.course,tee:event.tee,players:new Map(),parSets:Array.from({length:18},()=>new Set())});
+    const {players,parSets}=tees.get(key);
+    const eventId=String(event.event_id),meta=v2Meta(eventId);
+    const holes=meta?v2Course(meta):getCourse().filter(h=>String(h.course)===String(event.course)&&String(h.tee)===String(event.tee));
+    for(const h of holes)if(Number(h.hole)>=1&&Number(h.hole)<=18&&Number(h.par)>0)parSets[Number(h.hole)-1].add(Number(h.par));
     for(const player of getGroups(eventId)) {
       const id=String(player.player_id);
       if(!players.has(id)) players.set(id,{player_id:id,name:names.get(id)||player.player_name||id,
@@ -609,9 +617,9 @@ function v2Eclectics(events) {
       b.holes_recorded-a.holes_recorded||a.name.localeCompare(b.name)||a.player_id.localeCompare(b.player_id));
   }
   return [...tees.values()].sort((a,b)=>a.course.localeCompare(b.course)||a.tee.localeCompare(b.tee))
-    .map(({course,tee,players})=>{
+    .map(({course,tee,players,parSets})=>{
       const roster=[...players.values()];
-      return {course,tee,gross:{front:standings(roster,'gross',0),back:standings(roster,'gross',9)},
+      return {course,tee,pars:parSets.map(set=>set.size===1?[...set][0]:null),gross:{front:standings(roster,'gross',0),back:standings(roster,'gross',9)},
         net:{front:standings(roster,'net',0),back:standings(roster,'net',9)}};
     });
 }
@@ -668,23 +676,43 @@ function v2Leaderboard(eventId) {
       blobs:rows.filter(s=>isTrue(s.blob)).length,birdies:rows.filter(s=>isTrue(s.birdie)).length,eagles:rows.filter(s=>isTrue(s.eagle)).length};
   }).sort((a,b)=>b.stableford-a.stableford||String(a.player_id).localeCompare(String(b.player_id)));
 }
+function v2GroupFinishResponse(eventId,groupNo,eventComplete,revealed) {
+  const ids=new Set(getGroups(eventId).filter(p=>Number(p.group_no)===groupNo).map(p=>String(p.player_id)));
+  return {ok:true,group_complete:true,event_complete:eventComplete,revealed,
+    group_results:getLeaderboard(eventId).filter(p=>ids.has(String(p.player_id)))};
+}
+
+// Caller holds the script lock. The durable reveal marker is written last.
+function v2FinalizeRoundLocked(eventId, requireFinished) {
+  const meta=v2Meta(eventId);
+  if(!meta)throw Error('A V2 round is required');
+  if(meta.revealed_at&&meta.locked)return true;
+  v2Writable(eventId);
+  v2ScoringStarted(eventId);
+  v2Recover(eventId);
+  const groups=getGroups(eventId),scores=getScores(eventId);
+  if(!groups.length||!allGroupsFinished(eventId)||groups.some(p=>
+    !Array.from({length:18},(_,i)=>i+1).every(h=>scores.some(s=>String(s.player_id)===String(p.player_id)&&Number(s.hole)===h)))) {
+    if(requireFinished)throw Error('Every group must finish all 18 holes before reveal');
+    return false;
+  }
+  const competition=competitionRecord(eventId);
+  if(competition.blindEnabled&&!competition.pairs.length) {
+    drawBlindPairsLocked(eventId); // idempotent saved draw; never a second random draw on retry
+    SpreadsheetApp.flush();
+  }
+  if(!checkEventCompletion(eventId))throw Error('Round completion could not be verified');
+  SpreadsheetApp.flush();
+  meta.revealed_at=v2Now();meta.locked=true;
+  v2Put('RoundEventsV2',eventId,[eventId,JSON.stringify(meta)]);
+  SpreadsheetApp.flush();
+  return true;
+}
 function v2RevealResults(data,actor) {
   return withScriptLock(()=>{
     v2Admin(actor);
-    const eventId=String(data.eventId||''),meta=v2Meta(eventId);
-    if(!meta) throw new Error('A V2 round is required');
-    if(meta.revealed_at) return {ok:true,revealed:true,leaderboard:getLeaderboard(eventId)};
-    v2Writable(eventId);
-    v2Recover(eventId);
-    const groups=getGroups(eventId),scores=getScores(eventId);
-    if(!groups.length||!allGroupsFinished(eventId)||groups.some(p=>
-      !Array.from({length:18},(_,i)=>i+1).every(h=>scores.some(s=>String(s.player_id)===String(p.player_id)&&Number(s.hole)===h))))
-      throw new Error('Every group must finish all 18 holes before reveal');
-    const competition=competitionRecord(eventId);
-    if(competition.blindEnabled&&!competition.pairs.length) throw new Error('Draw Blind Pairs before reveal');
-    meta.revealed_at=v2Now();meta.locked=true;
-    v2Put('RoundEventsV2',eventId,[eventId,JSON.stringify(meta)]);
-    SpreadsheetApp.flush();
+    const eventId=String(data.eventId||'');
+    v2FinalizeRoundLocked(eventId,true);
     return {ok:true,revealed:true,leaderboard:getLeaderboard(eventId)};
   });
 }
@@ -745,3 +773,4 @@ function v2StartRound(data,actor) {
     return {ok:true,started_at:meta.started_at,group_version:meta.group_version};
   });
 }
+

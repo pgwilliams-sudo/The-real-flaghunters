@@ -6,7 +6,7 @@ function score(h,hole,players=[1,2,3,4,5,6,7,8],gross=4) {
   const result=h.save({credential:h.admin,hole,scores:players.map(i=>({playerId:'p'+i,status:gross===null?'pickup':'scored',gross,expectedRevision:0}))});
   assert.equal(result.ok,true,result.error);
 }
-function finish(h) {for(const groupNo of [1,2]){const r=h.post({action:'completeGroup',credential:h.admin,eventId,groupNo});assert.equal(r.ok,true);assert.ok(r.group_results.every(p=>p.holes===15&&!p.revealed&&p.total.through_hole===15));}}
+function finish(h) {for(const groupNo of [1,2]){const r=h.post({action:'completeGroup',credential:h.admin,eventId,groupNo});assert.equal(r.ok,true);assert.equal(r.revealed,groupNo===2);assert.ok(r.group_results.every(p=>p.holes===(groupNo===2?18:15)&&p.revealed===(groupNo===2)));}}
 function reveal(h) {const r=h.post({action:'revealResults',credential:h.admin,eventId});assert.equal(r.ok,true,r.error);return r;}
 
 test('physical front/back splits ignore shotgun order; reveal returns full 18-hole totals',()=>{
@@ -74,7 +74,7 @@ test('competition public projection hides last-three pin data, blind pairs and f
   assert.equal(h.post({action:'adminCompetitionData',credential:h.admin,eventId}).nearest_pins[17],'p5');
 });
 
-test('only admin can reveal a finished round; reveal is idempotent and permanently locks every score path',()=>{
+test('manual recovery remains admin-only; automatic reveal permanently locks every score path',()=>{
   const h=harness();
   assert.match(h.post({action:'revealResults',credential:h.group,eventId}).error,/Admin/);
   assert.match(h.post({action:'revealResults',credential:h.admin,eventId}).error,/finish/);
@@ -87,25 +87,27 @@ test('only admin can reveal a finished round; reveal is idempotent and permanent
   assert.equal(get(h,'season').season.length,8);
   const again=reveal(h);assert.deepEqual(again,first);assert.equal(h.ctx.v2Meta(eventId).revealed_at,stamp);
   assert.equal(h.sheets.get('ScoreHistory').rows.length,before);
-  for(const action of ['saveHoleScores','saveScore','completeGroup','saveGroups','saveCompetitionSetup','drawBlindPairs','updatePinLeader','correctPinWinner','confirmGroupHandicaps','issueGroupCredential','recoverScores'])
+  for(const action of ['saveHoleScores','saveScore','saveGroups','saveCompetitionSetup','drawBlindPairs','updatePinLeader','correctPinWinner','confirmGroupHandicaps','issueGroupCredential','recoverScores'])
     assert.match(h.post({action,credential:h.admin,eventId,groupNo:1}).error,/locked/,action);
 });
 
-test('reveal recovers accepted operations before publishing and requires configured blind draw',()=>{
+test('final group finish recovers accepted operations and auto-draws Blind Pairs exactly once',()=>{
   const h=harness();
-  for(let hole=1;hole<=18;hole++)score(h,hole);
-  finish(h);
   h.ctx.saveCompetitionRecord(eventId,{row:null,enabled:false,holes:[],pins:{},pairs:[],blindEnabled:true,team234Enabled:true});
-  assert.match(h.post({action:'revealResults',credential:h.admin,eventId}).error,/Draw Blind/);
-  assert.equal(h.post({action:'drawBlindPairs',credential:h.admin,eventId}).ok,true);
+  for(let hole=1;hole<=18;hole++)score(h,hole);
+  const first=h.post({action:'completeGroup',credential:h.group,eventId,groupNo:1});assert.equal(first.ok,true,first.error);assert.equal(first.revealed,false);
+  assert.equal(get(h,'competitions').blind_pairs.length,0);
+  assert.equal(get(h,'scorecard',{playerId:'p1'}).scorecard.holes.length,15);
   h.fault(2,'after');
   const result=h.save({scores:[{playerId:'p1',status:'scored',gross:5,expectedRevision:1,reason:'Accepted before reveal'}]});
   h.clearFault();assert.equal(result.ok,false);
   assert.ok(h.ctx.v2Operations(eventId).some(o=>o.state==='PREPARED'));
-  const final=reveal(h).leaderboard.find(p=>p.player_id==='p1');
-  assert.equal(final.front9.gross,37);
+  const last=h.post({action:'completeGroup',credential:h.group2,eventId,groupNo:2});assert.equal(last.ok,true,last.error);assert.equal(last.revealed,true);
+  const final=get(h,'leaderboard').leaderboard.find(p=>p.player_id==='p1');assert.equal(final.front9.gross,37);
   assert.ok(h.ctx.v2Operations(eventId).every(o=>o.state==='COMMITTED'));
-  assert.equal(get(h,'competitions').blind_pairs.length,4);
+  const pairs=get(h,'competitions').blind_pairs;assert.equal(pairs.length,4);assert.equal(new Set(pairs.flat()).size,8);
+  assert.deepEqual(h.post({action:'completeGroup',credential:h.group2,eventId,groupNo:2}),last);
+  assert.deepEqual(get(h,'competitions').blind_pairs,pairs);
 });
 
 test('final ranking may change only after reveal exposes the last three holes',()=>{
@@ -164,12 +166,13 @@ test('scorecard BLOBs have no Gross; numeric zero points keep Gross and other pl
 
 test('real admin reveal exposes a complete scorecard including hidden pickups and locks corrections',()=>{
   const h=harness();for(let hole=1;hole<=18;hole++)score(h,hole,undefined,hole===17?null:4);
-  finish(h);const before=get(h,'scorecard',{playerId:'p1'}).scorecard;
+  const before=get(h,'scorecard',{playerId:'p1'}).scorecard;
   assert.equal(before.back9.gross,24);assert.equal(before.total.gross,60);assert.equal(before.holes.length,15);
-  reveal(h);const final=get(h,'scorecard',{playerId:'p1'}).scorecard;
+  finish(h);const final=get(h,'scorecard',{playerId:'p1'}).scorecard;
   assert.equal(final.revealed,true);assert.equal(final.holes.length,18);assert.equal(final.hidden_holes.length,0);
   assert.equal(final.holes[16].status,'pickup');assert.equal(final.holes[16].gross,null);
   assert.equal(final.front9.gross,36);assert.equal(final.back9.gross,null);assert.equal(final.total.gross,null);
   assert.equal(final.total.stableford,34);assert.equal(final.total.partial,false);
   assert.match(h.save({hole:17,scores:[{playerId:'p1',status:'scored',gross:4,expectedRevision:1,reason:'Too late'}]}).error,/locked/);
 });
+

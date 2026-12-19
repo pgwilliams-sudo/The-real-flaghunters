@@ -920,10 +920,17 @@ const event = requireEditableEvent(eventId);
 function completeGroup(data) {
   return withScriptLock(function () {
     const eventId = String(data.eventId || '');
-    v2Writable(eventId);
-    v2RecheckActor(data._v2Actor);
     const groupNo = Number(data.groupNo);
-
+    const actor = data._v2Actor;
+    v2Scope(actor,eventId,[],groupNo);
+    const meta = v2Meta(eventId);
+    // A lost final response is safe to retry: no writes, only the group's final results.
+    if (meta?.revealed_at && meta.locked && allGroupsFinished(eventId)) {
+      if (!getGroups(eventId).some(p=>Number(p.group_no)===groupNo)) throw Error('Group not found');
+      return v2GroupFinishResponse(eventId,groupNo,true,true);
+    }
+    v2Writable(eventId);
+    if(meta) v2Recover(eventId);
     requireEditableEvent(eventId);
 
     const members = getGroups(eventId)
@@ -947,7 +954,7 @@ function completeGroup(data) {
           .map(s => Number(s.hole))
       );
 
-      return holes.size === 18;
+      return holes.size === 18 && Array.from({length:18},(_,i)=>i+1).every(h=>holes.has(h));
     });
 
     if (!complete) {
@@ -999,22 +1006,13 @@ if (config.nearest_enabled) {
       ]);
     }
 
-    const eventComplete =
-      checkEventCompletion(eventId);
-
-    const leaderboard = getLeaderboard(eventId);
-
-    return {
-      ok: true,
-      group_complete: true,
-      event_complete: eventComplete,
-      group_results: leaderboard.filter(p =>
-        members.some(m =>
-          String(m.player_id) ===
-          String(p.player_id)
-        )
-      )
-    };
+    // Still under the same script lock: the final explicit finish publishes once.
+    if(meta) {
+      const revealed = v2FinalizeRoundLocked(eventId, false);
+      return v2GroupFinishResponse(eventId,groupNo,revealed,revealed);
+    }
+    const eventComplete = checkEventCompletion(eventId);
+    return v2GroupFinishResponse(eventId,groupNo,eventComplete,eventComplete);
   });
 }
 
@@ -1650,6 +1648,12 @@ function drawBlindPairs(data) {
     const eventId = String(data.eventId || '');
     v2Writable(eventId);
     v2RecheckActor(data._v2Actor);
+    return drawBlindPairsLocked(eventId);
+  });
+}
+
+// Caller already holds the script lock. The saved draw is never silently redrawn.
+function drawBlindPairsLocked(eventId) {
     const event = getEventById(eventId);
 
     if (!event) {
@@ -1730,7 +1734,6 @@ if (!allGroupsFinished(eventId)) {
     saveCompetitionRecord(eventId, record);
 
     return competitionResponse(eventId);
-  });
 }
 
 /* =========================================
@@ -2025,3 +2028,4 @@ function correctPinWinner(data) {
     };
   });
 }
+
