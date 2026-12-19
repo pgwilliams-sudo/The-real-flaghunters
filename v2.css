@@ -91,8 +91,19 @@ dialog input, dialog textarea { width:100%; box-sizing:border-box; margin:10px 0
 .v2-season-table thead { background:#e5eee6; }
 .v2-season-table tbody tr:nth-child(even) { background:#f2f6f2; }
 .v2-season-table abbr { text-decoration:none; }
-.v2-eclectic-table { min-width:420px; }
+/* Every physical hole has the same width, with the digit/shape centred beneath
+   its heading. Keep horizontal scrolling inside the table on narrow phones. */
+.v2-eclectic-table { min-width:600px; table-layout:fixed; }
+.v2-eclectic-table .v2-eclectic-player { width:22%; }
+.v2-eclectic-table .v2-eclectic-rank { width:7%; }
+.v2-eclectic-table .v2-eclectic-hole-col { width:5.5%; }
+.v2-eclectic-table .v2-eclectic-total { width:8%; }
+.v2-eclectic-table .v2-eclectic-card { width:13.5%; }
+.v2-eclectic-table th,.v2-eclectic-table td { text-align:center; vertical-align:middle; padding:8px 2px; }
+.v2-eclectic-table th:first-child { text-align:left; overflow-wrap:anywhere; }
 .v2-eclectic-table td:last-child { white-space:nowrap; }
+.v2-eclectic-table .v21-hole-score { width:1.75em; min-width:1.75em; padding:0; }
+
 .v2-card-stats { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center; }
 .v2-card-stats div { background:#f2f6f2; border-radius:8px; padding:8px 2px; }
 .v2-card-stats dt { font-size:.8rem; }

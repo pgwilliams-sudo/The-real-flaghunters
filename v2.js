@@ -416,9 +416,9 @@ const V2Busy=(()=>{
     ['birdies','Birdies','Gross birdies'],['eagles','Eagles','Gross eagles']
   ];
 
-  function seasonTable(label,head,rows,className='') {
+  function seasonTable(label,head,rows,className='',columns='') {
     return `<div class="v2-table-scroll" role="region" aria-label="${label}" tabindex="0">
-      <table class="v2-season-table ${className}"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
+      <table class="v2-season-table ${className}">${columns}<thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>
       </div>`;
   }
   function rankedRows(rows,value) {
@@ -445,8 +445,10 @@ const V2Busy=(()=>{
     const tee=season.eclectics[season.tee],start=season.nine==='front'?1:10;
     const headings=Array.from({length:9},(_,i)=>`<th scope="col">${start+i}</th>`).join('');
     const rows=rankedRows(tee[season.view][season.nine],p=>p.total).map(p=>`<tr><th scope="row">${escape(p.name)}</th>
-      <td>${p.rank}</td>${p.holes.map((score,i)=>`<td>${markedScore(score,tee.pars?.[start+i-1])}</td>`).join('')}
+      <td>${p.rank}</td>${Array.from({length:9},(_,i)=>`<td class="v2-eclectic-hole" data-hole="${start+i}">${markedScore(p.holes[i],tee.pars?.[start+i-1])}</td>`).join('')}
       <td>${p.total??'—'}</td><td>${p.complete?'Complete':p.holes_recorded+'/9 holes'}</td></tr>`).join('');
+    const columns='<colgroup><col class="v2-eclectic-player"><col class="v2-eclectic-rank">'+
+      '<col class="v2-eclectic-hole-col">'.repeat(9)+'<col class="v2-eclectic-total"><col class="v2-eclectic-card"></colgroup>';
     return `<h2>${title}</h2>
       <label for="v2EclecticTee">Course and tee</label>
       <select id="v2EclecticTee">${season.eclectics.map((item,i)=>
@@ -456,7 +458,7 @@ const V2Busy=(()=>{
         <button type="button" data-nine="back" aria-pressed="${season.nine==='back'}">Back nine</button>
       </div>
       ${rows?seasonTable(title,'<th scope="col">Player</th><th scope="col">Rank</th>'+headings+
-        '<th scope="col">Total</th><th scope="col">Card</th>',rows,'v2-eclectic-table')+scoreLegend:'<p>No players for these tees.</p>'}`;
+        '<th scope="col">Total</th><th scope="col">Card</th>',rows,'v2-eclectic-table',columns)+scoreLegend:'<p>No players for these tees.</p>'}`;
   }
   async function showSeason(year) {
     const request=++season.request;
